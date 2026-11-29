@@ -114,7 +114,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
             }
             return insets;
         });
-        // The camera preview and every overlay live in a landscape holder that is rotated -90 inside a portrait stage.
+        // The camera preview and every overlay live in a landscape holder that is rotated +90 inside a portrait stage.
         FrameLayout stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
         root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -130,7 +130,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
                 params.gravity = Gravity.CENTER;
                 screen.setLayoutParams(params);
             }
-            screen.setRotation(-90);
+            screen.setRotation(90);
         });
 
         LinearLayout column = new LinearLayout(this);
