@@ -16,6 +16,25 @@ android {
     androidResources {
         noCompress 'tflite'
     }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release {
+            // Release builds ship shrunk and non-debuggable; sign them with a key that is never committed.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+        warningsAsErrors false
+        // Dependency version nags are tracked in the thoughts file, not as build failures.
+        disable 'GradleDependency', 'OldTargetApi'
+    }
     packagingOptions {
         // The Hexagon skel libraries must exist as files so the DSP loader can find them.
         jniLibs.useLegacyPackaging = true
@@ -23,6 +42,7 @@ android {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     implementation 'com.google.ai.edge.litert:litert:1.4.2'

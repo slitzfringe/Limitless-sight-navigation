@@ -31,6 +31,11 @@ final class NavEngine {
     static final String[] MODES = {"Walk", "Bike", "Drive"};
     private static final String[] ENDPOINTS = {"routed-foot", "routed-bike", "routed-car"};
     private static final double LOOKAHEAD_M = 15, OFF_ROUTE_M = 35;
+    private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+    private static final String SEARCH_URL = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=";
+    private static final String ROUTE_URL =
+            "https://routing.openstreetmap.de/%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true";
+    private static final String[] ALLOWED_HOSTS = {"nominatim.openstreetmap.org", "routing.openstreetmap.de"};
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -48,8 +53,7 @@ final class NavEngine {
     private long lastGpsMs;
     private double[] lat = new double[0], lon = new double[0], cumulative = new double[0];
     private final List<Step> steps = new ArrayList<>();
-    private double destLat, destLon;
-    private String destName = "";
+    private volatile double destLat, destLon;
     private int mode;
     private int nearest;
     private double along, offRoute;
@@ -150,27 +154,35 @@ final class NavEngine {
         listener.changed();
     }
 
-    void navigateTo(String query) {
+    void navigateTo(String rawQuery) {
+        final String query = RouteMath.sanitizeQuery(rawQuery);
+        if (query == null) {
+            listener.message("Type a destination first.");
+            return;
+        }
         if (location == null) {
             listener.message("Waiting for a GPS fix. Go near a window or outside and try again.");
             return;
         }
         double fromLat = location.getLatitude(), fromLon = location.getLongitude();
-        listener.message("Searching for " + query + "...");
+        listener.message("Searching...");
         io.execute(() -> {
             try {
-                String url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q="
-                        + URLEncoder.encode(query, "UTF-8")
+                String url = SEARCH_URL + URLEncoder.encode(query, "UTF-8")
                         + String.format(Locale.US, "&viewbox=%.4f,%.4f,%.4f,%.4f", fromLon - .3, fromLat + .3, fromLon + .3, fromLat - .3);
                 JSONArray found = new JSONArray(get(url));
                 if (found.length() == 0) {
-                    post("No place found for \"" + query + "\". Try a more specific name.");
+                    post("No place found. Try a more specific name.");
                     return;
                 }
                 JSONObject hit = found.getJSONObject(0);
-                destLat = hit.getDouble("lat");
-                destLon = hit.getDouble("lon");
-                destName = hit.optString("display_name", query);
+                double hitLat = hit.getDouble("lat"), hitLon = hit.getDouble("lon");
+                if (!RouteMath.validCoordinate(hitLat, hitLon)) {
+                    post("Search returned an invalid place.");
+                    return;
+                }
+                destLat = hitLat;
+                destLon = hitLon;
                 fetchRoute(fromLat, fromLon);
             } catch (Exception error) {
                 post("Search failed: " + error.getClass().getSimpleName() + ". Check the internet connection.");
@@ -180,18 +192,19 @@ final class NavEngine {
 
     private void fetchRoute(double fromLat, double fromLon) {
         try {
-            String url = String.format(Locale.US,
-                    "https://routing.openstreetmap.de/%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
-                    ENDPOINTS[mode], fromLon, fromLat, destLon, destLat);
+            String url = String.format(Locale.US, ROUTE_URL, ENDPOINTS[mode], fromLon, fromLat, destLon, destLat);
             JSONObject route = new JSONObject(get(url)).getJSONArray("routes").getJSONObject(0);
             JSONArray coords = route.getJSONObject("geometry").getJSONArray("coordinates");
+            if (coords.length() < 2 || coords.length() > RouteMath.MAX_ROUTE_POINTS) {
+                throw new IllegalStateException("route size");
+            }
             double[] newLat = new double[coords.length()], newLon = new double[coords.length()];
-            double[] cum = new double[coords.length()];
             for (int i = 0; i < coords.length(); i++) {
                 newLon[i] = coords.getJSONArray(i).getDouble(0);
                 newLat[i] = coords.getJSONArray(i).getDouble(1);
-                if (i > 0) cum[i] = cum[i - 1] + distance(newLat[i - 1], newLon[i - 1], newLat[i], newLon[i]);
+                if (!RouteMath.validCoordinate(newLat[i], newLon[i])) throw new IllegalStateException("route point");
             }
+            double[] cum = RouteMath.cumulative(newLat, newLon);
             List<Step> built = new ArrayList<>();
             double total = 0;
             JSONArray legSteps = route.getJSONArray("legs").getJSONObject(0).getJSONArray("steps");
@@ -218,7 +231,7 @@ final class NavEngine {
                 listener.changed();
             });
         } catch (Exception error) {
-            routing = false;
+            main.post(() -> routing = false);
             post("Routing failed: " + error.getClass().getSimpleName() + ". Check the internet connection.");
         }
     }
@@ -235,32 +248,15 @@ final class NavEngine {
     }
 
     private void progress() {
-        double bestDistance = Double.MAX_VALUE;
-        int best = nearest;
-        double bestAlong = along;
         int from = Math.max(0, nearest - 3), to = Math.min(lat.length - 2, nearest + 40);
         if (offRoute > OFF_ROUTE_M) {
             from = 0;
             to = lat.length - 2;
         }
-        double px = location.getLongitude(), py = location.getLatitude();
-        double cosLat = Math.cos(Math.toRadians(py));
-        for (int i = from; i <= to; i++) {
-            double ax = (lon[i] - px) * cosLat, ay = lat[i] - py;
-            double bx = (lon[i + 1] - px) * cosLat, by = lat[i + 1] - py;
-            double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
-            double t = len2 == 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
-            double cx = ax + t * dx, cy = ay + t * dy;
-            double meters = Math.hypot(cx, cy) * 111_320;
-            if (meters < bestDistance) {
-                bestDistance = meters;
-                best = i;
-                bestAlong = cumulative[i] + t * (cumulative[i + 1] - cumulative[i]);
-            }
-        }
-        nearest = best;
-        along = Math.max(along, bestAlong);
-        offRoute = bestDistance;
+        RouteMath.Projection fix = RouteMath.project(lat, lon, cumulative, location.getLatitude(), location.getLongitude(), from, to);
+        nearest = fix.segment;
+        along = Math.max(along, fix.along);
+        offRoute = fix.meters;
         double remaining = cumulative[cumulative.length - 1] - along;
         if (remaining < 8) {
             arrived = true;
@@ -294,15 +290,14 @@ final class NavEngine {
         double span = cumulative[i + 1] - cumulative[i];
         double t = span <= 0 ? 1 : Math.max(0, Math.min(1, (target - cumulative[i]) / span));
         double tLat = lat[i] + t * (lat[i + 1] - lat[i]), tLon = lon[i] + t * (lon[i + 1] - lon[i]);
-        return bearing(location.getLatitude(), location.getLongitude(), tLat, tLon);
+        return RouteMath.bearing(location.getLatitude(), location.getLongitude(), tLat, tLon);
     }
 
     /** Signed angle in degrees (right positive) between the camera heading and the route ahead; NaN when unknown. */
     float relativeBearing() {
         float route = routeBearing();
         if (Float.isNaN(route) || Float.isNaN(heading)) return Float.NaN;
-        float delta = (route - heading + 540f) % 360f - 180f;
-        return delta;
+        return RouteMath.relativeBearing(route, heading);
     }
 
     String instruction() {
@@ -374,31 +369,28 @@ final class NavEngine {
     }
 
     private static String get(String address) throws Exception {
+        if (!RouteMath.isAllowedUrl(address, ALLOWED_HOSTS)) throw new SecurityException("host not allowed");
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(12000);
+        connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("User-Agent", "LimitlessSightPOC/0.1 (bench test)");
-        try (InputStream in = connection.getInputStream()) {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        try {
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                throw new java.io.IOException("HTTP " + connection.getResponseCode());
+            }
+            try (InputStream in = connection.getInputStream()) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    if (out.size() + read > MAX_RESPONSE_BYTES) throw new java.io.IOException("response too large");
+                    out.write(buffer, 0, read);
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
         } finally {
             connection.disconnect();
         }
-    }
-
-    static double distance(double lat1, double lon1, double lat2, double lon2) {
-        double dLat = Math.toRadians(lat2 - lat1), dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
-
-    static float bearing(double lat1, double lon1, double lat2, double lon2) {
-        double p1 = Math.toRadians(lat1), p2 = Math.toRadians(lat2), dl = Math.toRadians(lon2 - lon1);
-        double y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
-        return (float) ((Math.toDegrees(Math.atan2(y, x)) + 360) % 360);
     }
 }
