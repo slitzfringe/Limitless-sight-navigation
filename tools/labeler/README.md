@@ -1,12 +1,13 @@
 # Road labeller
 
-A single-page tool for correcting the model's road mask on recorded frames. No install and no server. Use Chrome or Edge.
+Corrects the model's road mask on recorded frames. Works in any browser, including the VS Code browser.
 
-1. Open `tools/labeler/index.html` in the browser.
-2. Click **Open labeling folder** and choose `recordings/labeling` (it holds `images/`, `premask/`, `manifest.json` and an empty `labels/`). Allow read and write access when asked.
-3. Fix each frame: paint road, erase non-road, or use the fill tools. The blue shading starts from the current model. Press **S** to save, then the arrow keys to move on. Moving to another frame saves a changed one automatically.
-4. Labels are saved as `labels/NAME.png` (512x256, white = road).
-5. Score the model on your labels: `.\tools\Score-Labels.ps1` (phone connected). It prints mean IoU, precision, recall and leakage and writes `scores/scores.csv`.
+1. Start the small local server (this computer only): `.\tools\Serve-Labeler.ps1`. Leave it running. It serves `recordings/labeling` and the page at <http://localhost:8765/>.
+2. Open <http://localhost:8765/>. The first unlabelled frame appears with the model's road guess shaded blue.
+3. Fix each frame: paint road, erase non-road, or use the fill tools. Press **S** to save, then the arrow keys to move on. Moving to another frame saves a changed one automatically. Labels are written to `recordings/labeling/labels/NAME.png` (512x256, white = road).
+4. Score the model on your labels: `.\tools\Score-Labels.ps1` (phone connected). It prints mean IoU, precision, recall and leakage and writes `scores/scores.csv`.
+
+If you open `index.html` straight from disk in Chrome or Edge instead, the page falls back to a folder picker and saves into the folder you choose.
 
 What counts as road: the surface vehicles drive on in front of you, including dirt, patches, potholes, speed breakers and road markings. Not road: footpath, kerb, drain, parked vehicles, people, poles, buildings, sky, vegetation and anything where you cannot see the surface.
 
