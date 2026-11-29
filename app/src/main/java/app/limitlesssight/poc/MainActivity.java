@@ -114,24 +114,13 @@ public final class MainActivity extends Activity implements SensorEventListener,
             }
             return insets;
         });
-        // The camera preview and every overlay live in a landscape holder that is rotated +90 inside a portrait stage.
+        // Upright camera preview with overlays; the model feed is the same default-orientation frame as before.
         FrameLayout stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
         root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout screen = new FrameLayout(this);
         screen.setBackgroundColor(Color.BLACK);
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
-        stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int w = r - l, h = b - t;
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) screen.getLayoutParams();
-            if (params.width != h || params.height != w) {
-                params.width = h;
-                params.height = w;
-                params.gravity = Gravity.CENTER;
-                screen.setLayoutParams(params);
-            }
-            screen.setRotation(90);
-        });
 
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
