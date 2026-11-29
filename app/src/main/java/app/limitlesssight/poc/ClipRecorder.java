@@ -22,13 +22,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Saves the exact model-input frames of a clip plus a short place-and-time note. Private app storage only. */
 final class ClipRecorder {
-    private static final long INTERVAL_MS = 500;
+    private static final long INTERVAL_MS = 500, TRACK_INTERVAL_MS = 2000;
     private final Context context;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy = new AtomicBoolean();
     private File dir;
     private Bitmap copy;
-    private long startMs, lastMs;
+    private long startMs, lastMs, lastTrackMs;
     private int saved;
     private String lens = "", backend = "";
     private Location location;
@@ -59,6 +59,7 @@ final class ClipRecorder {
         this.backend = backend;
         startMs = nowMs;
         lastMs = 0;
+        lastTrackMs = nowMs - TRACK_INTERVAL_MS;
         saved = 0;
         location = lastKnown();
         return dir;
@@ -76,6 +77,19 @@ final class ClipRecorder {
         }
         new android.graphics.Canvas(copy).drawBitmap(frame, 0, 0, null);
         File target = new File(dir, String.format(Locale.US, "frame_%04d.jpg", ++saved));
+        final int frameNumber = saved;
+        // Walking clips span many streets, so keep a GPS track alongside the frames (one fix every 2 s).
+        final String trackLine;
+        if (nowMs - lastTrackMs >= TRACK_INTERVAL_MS) {
+            lastTrackMs = nowMs;
+            Location fix = lastKnown();
+            trackLine = fix == null ? null : String.format(Locale.US, "%d,%d,%.6f,%.6f,%.0f,%.1f%n",
+                    (nowMs - startMs) / 1000, frameNumber, fix.getLatitude(), fix.getLongitude(),
+                    fix.getAccuracy(), fix.hasSpeed() ? fix.getSpeed() : 0f);
+        } else {
+            trackLine = null;
+        }
+        final File clip = dir;
         busy.set(true);
         io.execute(() -> {
             try (FileOutputStream out = new FileOutputStream(target)) {
@@ -84,7 +98,18 @@ final class ClipRecorder {
             } finally {
                 busy.set(false);
             }
+            if (trackLine != null) appendTrack(clip, trackLine);
         });
+    }
+
+    private static void appendTrack(File clip, String line) {
+        File track = new File(clip, "track.csv");
+        boolean fresh = !track.exists();
+        try (FileOutputStream out = new FileOutputStream(track, true)) {
+            if (fresh) out.write("elapsed_s,frame,lat,lon,accuracy_m,speed_mps\n".getBytes(StandardCharsets.UTF_8));
+            out.write(line.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+        }
     }
 
     /** Writes note.txt with time and place; returns immediately and finishes on the I/O thread. */
@@ -118,6 +143,7 @@ final class ClipRecorder {
                     + "Camera: " + lensKey + "\n"
                     + "Backend: " + backendName + "\n"
                     + "Frames: 1024x512, exactly what the model sees\n"
+                    + "Track: track.csv has a GPS fix every 2 s (elapsed_s, frame, lat, lon, accuracy, speed)\n"
                     + "What is in the clip (fill in): \n";
             try (FileOutputStream out = new FileOutputStream(new File(clip, "note.txt"))) {
                 out.write(note.getBytes(StandardCharsets.UTF_8));

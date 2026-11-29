@@ -25,6 +25,7 @@ Last updated: 2026-11-29
 | 2026-11-29 | Switched the UI to portrait: the camera preview and all overlays (road tint, arrows, top pointer, speed, minimap) sit upright (landscape frame letterboxed) at the top; the bottom has a status area and four tabs (Setup, Live, Navigate, Simulate) with only the relevant buttons each. Camera processing is unchanged (about 20 FPS verified on the Civi). |
 | 2026-11-29 | Added real navigation for on-foot hand-carry tests: destination search (OSM Nominatim), routing (OSM-based OSRM walk/bike/drive, no API key), GPS route progress with off-route rerouting, compass heading, route-bent green chevrons, a rotating top pointer with the next manoeuvre, GPS speed and a heading-up minimap. Builds and lints; the two web endpoints were checked with curl; on-device run pending (phone was unplugged). |
 | 2026-11-29 | Hardening without a phone: extracted `RouteMath` with 8 passing JVM tests, HTTPS-only host allowlist, response and input limits, no destination in logs, backup and cleartext off, R8 release build, Java 17, `SECURITY.md`, `.editorconfig`. See `006-hardening`. |
+| 2026-11-29 | Pulled the two recorded walks (94 and 1509 frames) and replayed them through the real model with the new `ClipReplayTest`: road visible 99% of frames, but rough, patched and dark road surfaces and shadows are labelled non-road. Release (R8) build verified on the phone: QNN-HTP, 13 ms, 16.7 FPS. Clips now also save a GPS `track.csv`. See `007-clip-replay`. |
 
 ## Pending
 
