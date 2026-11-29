@@ -58,19 +58,26 @@ const image = els('image').getContext('2d'), overlay = els('overlay').getContext
 let root, names = [], index = 0, saved = new Set(), mode = 'paint', dirty = false, hidden = false, undo = [], drawing = false, last = null;
 const mask = new Uint8Array(W * H);
 
+const server = location.protocol.startsWith('http');
 const dir = async (parent, name, create) => parent.getDirectoryHandle(name, { create });
 const readFile = async (parent, name) => (await (await parent.getFileHandle(name)).getFile());
 
 function setStatus(text) { els('status').textContent = text; }
 
 async function openFolder() {
-  root = await window.showDirectoryPicker({ mode: 'readwrite' });
-  names = JSON.parse(await (await readFile(root, 'manifest.json')).text());
-  saved = new Set();
-  try {
-    const labels = await dir(root, 'labels', true);
-    for await (const [name] of labels.entries()) if (name.endsWith('.png')) saved.add(name.slice(0, -4));
-  } catch (error) { console.warn(error); }
+  if (server) {
+    root = true;
+    names = await (await fetch('data/manifest.json')).json();
+    saved = new Set(await (await fetch('api/labels')).json());
+  } else {
+    root = await window.showDirectoryPicker({ mode: 'readwrite' });
+    names = JSON.parse(await (await readFile(root, 'manifest.json')).text());
+    saved = new Set();
+    try {
+      const labels = await dir(root, 'labels', true);
+      for await (const [name] of labels.entries()) if (name.endsWith('.png')) saved.add(name.slice(0, -4));
+    } catch (error) { console.warn(error); }
+  }
   fillSelect();
   els('frames').disabled = false;
   await load(Math.max(0, names.findIndex(n => !saved.has(n))));
@@ -82,6 +89,11 @@ function fillSelect() {
 }
 
 async function bitmapFrom(parent, folder, name, ext) {
+  if (server) {
+    const response = await fetch(`data/${folder}/${name}${ext}`);
+    if (!response.ok) throw new Error(`${folder}/${name}${ext}: ${response.status}`);
+    return createImageBitmap(await response.blob());
+  }
   const handle = await dir(parent, folder, false);
   return createImageBitmap(await readFile(handle, name + ext));
 }
@@ -156,9 +168,14 @@ async function save() {
   for (let k = 0; k < W * H; k++) { const v = mask[k] ? 255 : 0; out.data[k * 4] = out.data[k * 4 + 1] = out.data[k * 4 + 2] = v; out.data[k * 4 + 3] = 255; }
   context.putImageData(out, 0, 0);
   const blob = await canvas.convertToBlob({ type: 'image/png' });
-  const labels = await dir(root, 'labels', true);
-  const writer = await (await labels.getFileHandle(names[index] + '.png', { create: true })).createWritable();
-  await writer.write(blob); await writer.close();
+  if (server) {
+    const response = await fetch(`data/labels/${names[index]}.png`, { method: 'PUT', body: blob });
+    if (!response.ok) throw new Error('save failed: ' + response.status);
+  } else {
+    const labels = await dir(root, 'labels', true);
+    const writer = await (await labels.getFileHandle(names[index] + '.png', { create: true })).createWritable();
+    await writer.write(blob); await writer.close();
+  }
   saved.add(names[index]); dirty = false; fillSelect();
   setStatus(`Saved ${names[index]} \u2022 ${saved.size}/${names.length} labelled`);
 }
@@ -193,6 +210,10 @@ stage.addEventListener('pointerup', () => { drawing = false; });
 stage.addEventListener('contextmenu', event => event.preventDefault());
 
 els('open').onclick = () => openFolder().catch(error => setStatus('Could not open: ' + error.message));
+if (server) {
+  els('open').style.display = 'none';
+  openFolder().catch(error => setStatus('Could not load: ' + error.message));
+}
 els('frames').onchange = async event => { if (dirty) await save(); await load(Number(event.target.value)); };
 els('prev').onclick = () => go(-1);
 els('next').onclick = () => go(1);
