@@ -1,6 +1,6 @@
 # Global Knowledge
 
-Last updated: 2026-11-22
+Last updated: 2026-11-29
 
 ## Product and safety
 
@@ -12,7 +12,7 @@ Limitless Sight is an Android AR road-navigation POC for a future wearable displ
 - Preferred lens: Camera 3, physical ultra-wide `0/3`, approximately 99° horizontal FOV.
 - Android package: `app.limitlesssight.poc`, version `0.1.0-bench`.
 - Android SDK 35, minimum SDK 29, Gradle 8.11.1, Android Gradle Plugin 8.9.2, JDK 17+.
-- Device access uses an isolated ADB server on port `5038`.
+- Check the default ADB server first. The Civi was visible there on November 29, not on the alternate port `5038`.
 
 ## Current architecture
 
@@ -25,6 +25,8 @@ Limitless Sight is an Android AR road-navigation POC for a future wearable displ
 7. `RoadOverlayView` retains the detected region for diagnostics, derives a
    conservative center-biased ego-corridor candidate inside it, and draws
    simulated straight chevrons only within that candidate.
+   The tint follows actual connected mask cells, including holes. Scanning
+   upward from the bottom, the candidate stops at the first split or empty row.
 8. A future navigation-provider adapter will supply route intent independently from perception and rendering.
 
 ## Known facts and constraints
@@ -47,10 +49,9 @@ Build and lint:
 gradle :app:assembleDebug :app:lintDebug
 ```
 
-Install and inspect the device through the isolated server:
+Install and inspect on the server that lists the device (only set `ANDROID_ADB_SERVER_PORT` if needed):
 
 ```powershell
-$env:ANDROID_ADB_SERVER_PORT = "5038"
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 adb shell am force-stop app.limitlesssight.poc
 adb shell monkey -p app.limitlesssight.poc 1

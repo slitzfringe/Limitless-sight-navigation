@@ -13,6 +13,7 @@ final class RoadOverlayView extends View {
     private static final int W = 160, H = 90;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path road = new Path();
+    private final Path corridor = new Path();
     private final Path chevron = new Path();
     private final boolean[] candidate = new boolean[W * H];
     private final boolean[] connected = new boolean[W * H];
@@ -135,17 +136,33 @@ final class RoadOverlayView extends View {
             }
             if (right[y] - left[y] >= 5) rows++;
         }
-        for (int y = H / 3; y < H; y++) {
-            if (right[y] < left[y]) {
-                corridorLeft[y] = W;
-                corridorRight[y] = -1;
-                continue;
+        road.rewind();
+        corridor.rewind();
+        boolean continuous = true;
+        for (int y = H - 1; y >= H / 3; y--) {
+            int runs = 0;
+            for (int x = left[y]; x <= right[y];) {
+                if (!connected[y * W + x]) {
+                    x++;
+                    continue;
+                }
+                int start = x++;
+                while (x <= right[y] && connected[y * W + x]) x++;
+                road.addRect(start, y, x, y + 1, Path.Direction.CW);
+                runs++;
             }
+            // Without route intent, do not choose a branch or resume beyond a gap.
+            continuous &= runs == 1;
+            corridorLeft[y] = W;
+            corridorRight[y] = -1;
+            if (!continuous) continue;
             float detectedCenter = (left[y] + right[y]) * .5f;
-            float center = detectedCenter * .75f + (W - 1) * .5f * .25f;
+            float center = Math.max(left[y], Math.min(right[y],
+                    detectedCenter * .75f + (W - 1) * .5f * .25f));
             int halfWidth = Math.max(3, Math.round((right[y] - left[y] + 1) * .28f));
             corridorLeft[y] = Math.max(left[y], Math.round(center) - halfWidth);
             corridorRight[y] = Math.min(right[y], Math.round(center) + halfWidth);
+            corridor.addRect(corridorLeft[y], y, corridorRight[y] + 1, y + 1, Path.Direction.CW);
         }
         float areaRatio = area / (float) (W * H * 2 / 3);
         float rowRatio = rows / (float) (H * 2 / 3);
@@ -183,66 +200,27 @@ final class RoadOverlayView extends View {
         }
 
         float sx = getWidth() / (float) W, sy = getHeight() / (float) H;
-        road.reset();
-        boolean started = false;
-        for (int y = H - 1; y >= H / 3; y--) {
-            if (right[y] < left[y]) continue;
-            float x = left[y] * sx, py = y * sy;
-            if (!started) {
-                road.moveTo(x, py);
-                started = true;
-            } else {
-                road.lineTo(x, py);
-            }
-        }
-        for (int y = H / 3; y < H; y++) {
-            if (right[y] < left[y]) continue;
-            road.lineTo((right[y] + 1) * sx, y * sy);
-        }
-        road.close();
+        canvas.save();
+        canvas.scale(sx, sy);
+        paint.setAntiAlias(false);
         paint.setColor(0x356DF4EC);
         canvas.drawPath(road, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2);
-        paint.setColor(0xB06DF4EC);
-        canvas.drawPath(road, paint);
-        paint.setStyle(Paint.Style.FILL);
-
-        Path corridor = new Path();
-        boolean corridorStarted = false;
-        for (int y = H - 1; y >= H / 3; y--) {
-            if (corridorRight[y] < corridorLeft[y]) continue;
-            float x = corridorLeft[y] * sx, py = y * sy;
-            if (!corridorStarted) {
-                corridor.moveTo(x, py);
-                corridorStarted = true;
-            } else {
-                corridor.lineTo(x, py);
-            }
-        }
-        for (int y = H / 3; y < H; y++) {
-            if (corridorRight[y] < corridorLeft[y]) continue;
-            corridor.lineTo((corridorRight[y] + 1) * sx, y * sy);
-        }
-        corridor.close();
         paint.setColor(0x4058A6FF);
         canvas.drawPath(corridor, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2);
-        paint.setColor(0xD058A6FF);
-        canvas.drawPath(corridor, paint);
-        paint.setStyle(Paint.Style.FILL);
+        paint.setAntiAlias(true);
+        canvas.clipPath(corridor);
+        canvas.scale(1f / sx, 1f / sy);
 
         float phase = ((SystemClock.elapsedRealtime() % 1200) / 1200f);
         for (int i = 0; i < 5; i++) {
             int y = Math.min(H - 6, Math.max(H / 3, H - 13 - Math.round((i + phase) * 10)));
-            while (y < H - 1 && corridorRight[y] < corridorLeft[y]) y++;
             if (corridorRight[y] < corridorLeft[y]) continue;
             float x = (corridorLeft[y] + corridorRight[y]) * .5f * sx;
             float radius = Math.max(7, (corridorRight[y] - corridorLeft[y]) * sx * .16f);
             drawChevron(canvas, x, y * sy, radius);
         }
-        postInvalidateDelayed(33);
+        canvas.restore();
+        if (!corridor.isEmpty()) postInvalidateDelayed(33);
     }
 
     private void drawChevron(Canvas canvas, float x, float y, float radius) {

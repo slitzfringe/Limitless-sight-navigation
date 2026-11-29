@@ -1,6 +1,6 @@
 # Project Progress
 
-Last updated: 2026-11-22
+Last updated: 2026-11-29
 
 ## Completed
 
@@ -18,6 +18,8 @@ Last updated: 2026-11-22
 | 2026-11-22 | Added repository and agent-state documentation. |
 | 2026-11-22 | Added a conservative center-biased ego-corridor candidate inside the detected road region; guidance remains explicitly simulated. |
 
+| 2026-11-29 | Fixed painting across non-road gaps and stopped simulated chevrons at ambiguous splits. Pixel-level regression failed before and passed after on the Civi. |
+
 ## Pending
 
 - Reach or approach the proposed 10 FPS perception target using Qualcomm QNN or a smaller INT8 model.
@@ -27,3 +29,4 @@ Last updated: 2026-11-22
 - Securely configure Google Navigation SDK or Mappls and implement destination search and route progress.
 - Replace simulated chevrons with route-aware, confidence-gated guidance.
 - Complete replay safety gates before any closed-road or supervised field test.
+- Visually check Camera 3 from a stationary position at a real split; compare mask errors with rendering errors.

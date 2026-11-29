@@ -1,0 +1,53 @@
+package app.limitlesssight.poc;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.util.Arrays;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public class RoadOverlayTest {
+    private static final int W = 160, H = 90, SCALE = 4;
+
+    @Test public void forkAndOcclusionDoNotReceivePaint() {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.layout(0, 0, W * SCALE, H * SCALE);
+        byte[] mask = new byte[W * H];
+        for (int y = 30; y < H; y++) {
+            Arrays.fill(mask, y * W + 20, y * W + 140, (byte) 1);
+            if (y < 65) Arrays.fill(mask, y * W + 69, y * W + 91, (byte) 0);
+        }
+        view.updateModel(mask, W, H);
+        assertFalse(view.roadVisible());
+        view.updateModel(mask, W, H);
+        assertTrue(view.roadVisible());
+        Bitmap frame = Bitmap.createBitmap(W * SCALE, H * SCALE, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(frame));
+        int roadTint = frame.getPixel(30 * SCALE, 75 * SCALE);
+        assertTrue(Color.alpha(roadTint) > 0);
+        assertNotEquals(roadTint, frame.getPixel(80 * SCALE, 82 * SCALE));
+        for (int py = 30 * SCALE; py < H * SCALE; py++) {
+            for (int px = 0; px < W * SCALE; px++) {
+                if (mask[(py / SCALE) * W + px / SCALE] == 0) {
+                    if (frame.getPixel(px, py) != 0) fail("Paint outside mask at " + px + "," + py);
+                } else if (py < 65 * SCALE && frame.getPixel(px, py) != roadTint) {
+                    fail("Expected diagnostic tint only beyond fork at " + px + "," + py);
+                }
+            }
+        }
+        // A narrow bottom-connected region still has pixels to paint unless the gate closes.
+        Arrays.fill(mask, (byte) 0);
+        for (int y = 60; y < H; y++) mask[y * W + 80] = 1;
+        for (int i = 0; i < 3; i++) view.updateModel(mask, W, H);
+        assertFalse(view.roadVisible());
+        frame.eraseColor(Color.TRANSPARENT);
+        view.draw(new Canvas(frame));
+        assertEquals(0, frame.getPixel(80 * SCALE, 80 * SCALE));
+    }
+}
