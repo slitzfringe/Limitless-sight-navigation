@@ -33,7 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class MainActivity extends Activity implements SensorEventListener, TextureView.SurfaceTextureListener {
-    private static final int CAMERA_REQUEST = 7;
+    private static final int CAMERA_REQUEST = 7, LOCATION_REQUEST = 8;
     private static final long SAMPLE_MS = 4000;
     private static final int SAMPLE_W = 160, SAMPLE_H = 90;
     private static final int MODEL_SAMPLE_W = 1024, MODEL_SAMPLE_H = 512;
@@ -51,7 +51,9 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private FfnetRoadSegmenter segmenter;
     private Spinner selector;
     private TextView status, report;
-    private Button measure, rotate, live, mode, scenario, confidence;
+    private Button measure, rotate, live, record, mode, scenario, confidence;
+    private ClipRecorder recorder;
+    private boolean askedLocation;
     private Bitmap sample, modelSample, fullSample;
     private Canvas modelCanvas;
     private final Rect cropSource = new Rect(), cropTarget = new Rect();
@@ -72,6 +74,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         diagnostics = new Diagnostics(this);
+        recorder = new ClipRecorder(this);
         diagnostics.event("launch model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT);
         sensors = getSystemService(SensorManager.class);
         manager = getSystemService(CameraManager.class);
@@ -109,6 +112,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
             diagnostics.event("preview_rotation lens=" + lenses.get(selected).key() + " offset_deg=" + offset);
         });
         live = button(column, "Start live road detection", this::toggleLiveVision);
+        record = button(column, "Record clip", this::toggleRecording);
         status = text(column, "", 14);
         report = text(column, "", 13);
         mode = button(column, "Open simulated route", this::toggleMode);
@@ -155,6 +159,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
     }
 
     @Override protected void onPause() {
+        if (recorder.active()) stopRecording();
         resumed = false;
         sensors.unregisterListener(this);
         closePreview("background");
@@ -168,6 +173,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
         if (modelSample != null) modelSample.recycle();
         if (fullSample != null) fullSample.recycle();
         if (segmenter != null) segmenter.close();
+        recorder.close();
         super.onDestroy();
     }
 
@@ -354,6 +360,11 @@ public final class MainActivity extends Activity implements SensorEventListener,
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == LOCATION_REQUEST) {
+            diagnostics.event("location_permission granted=" + (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED));
+            beginRecording();
+            return;
+        }
         if (code != CAMERA_REQUEST) return;
         diagnostics.event("camera_permission granted=" + permitted());
         openIfPossible();
@@ -381,7 +392,10 @@ public final class MainActivity extends Activity implements SensorEventListener,
             updateControls();
         }
         long now = SystemClock.elapsedRealtime();
-        if (liveVision && segmenter != null && segmenter.idle()) {
+        boolean inferBusy = liveVision && segmenter != null && !segmenter.idle();
+        boolean wantInfer = liveVision && segmenter != null && !inferBusy;
+        boolean wantRecord = !inferBusy && recorder.due(now);
+        if (wantInfer || wantRecord) {
             if (modelSample == null) {
                 modelSample = Bitmap.createBitmap(MODEL_SAMPLE_W, MODEL_SAMPLE_H, Bitmap.Config.ARGB_8888);
                 modelCanvas = new Canvas(modelSample);
@@ -404,7 +418,8 @@ public final class MainActivity extends Activity implements SensorEventListener,
                     cropTarget.set(0, 0, MODEL_SAMPLE_W, MODEL_SAMPLE_H);
                     modelCanvas.drawBitmap(fullSample, cropSource, cropTarget, null);
                     lastCaptureMs = (System.nanoTime() - captureStart) / 1_000_000;
-                    segmenter.submit(modelSample);
+                    if (wantRecord) recorder.offer(modelSample, now);
+                    if (wantInfer) segmenter.submit(modelSample);
                 }
             }
         }
@@ -531,7 +546,59 @@ public final class MainActivity extends Activity implements SensorEventListener,
         diagnostics.event("simulation scenario=" + replay.scenario() + " road_overlay=" + !replay.lowConfidence());
     }
 
+    private void toggleRecording() {
+        if (recorder.active()) {
+            stopRecording();
+            return;
+        }
+        boolean located = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (!located && !askedLocation) {
+            askedLocation = true;
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+        } else {
+            beginRecording();
+        }
+    }
+
+    private void beginRecording() {
+        if (!previewReady || lenses.isEmpty() || recorder.active()) return;
+        java.io.File dir = recorder.start(lenses.get(selected).key(),
+                segmenter != null ? segmenter.backend() : "none", SystemClock.elapsedRealtime());
+        if (dir == null) {
+            status.setText("Cannot create the clip folder.");
+            return;
+        }
+        status.setText("Recording about 2 frames per second. Keep the phone still. Tap Stop when done.");
+        diagnostics.event("record_start dir=" + dir.getName());
+        updateControls();
+        main.post(recordTick);
+    }
+
+    private void stopRecording() {
+        int count = recorder.frames();
+        recorder.stop(SystemClock.elapsedRealtime(), () -> main.post(() -> {
+            status.setText("Saved " + count + " frames and a note. Folder: Android/data/" + getPackageName() + "/files/clips/");
+            report.setText("Edit note.txt in the clip folder to say what the scene shows.");
+        }));
+        main.removeCallbacks(recordTick);
+        diagnostics.event("record_stop frames=" + count);
+        updateControls();
+    }
+
+    private final Runnable recordTick = new Runnable() {
+        @Override public void run() {
+            if (!recorder.active()) return;
+            record.setText("Stop recording (" + recorder.frames() + " frames)");
+            main.postDelayed(this, 500);
+        }
+    };
+
     private void updateControls() {
+        record.setVisibility(demo ? View.GONE : View.VISIBLE);
+        record.setEnabled(previewReady && started == 0 && !lenses.isEmpty());
+        if (!recorder.active()) record.setText("Record clip");
         selector.setVisibility(demo || lenses.isEmpty() ? View.GONE : View.VISIBLE);
         selector.setEnabled(started == 0);
         measure.setVisibility(demo ? View.GONE : View.VISIBLE);
