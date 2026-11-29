@@ -214,6 +214,18 @@ final class CameraPreview {
         transform.postRotate(degrees);
         transform.postTranslate(width / 2f, height / 2f);
         texture.setTransform(transform);
+        contentWidth = scale * (quarterTurn ? bufferHeight : bufferWidth);
+        contentHeight = scale * (quarterTurn ? bufferWidth : bufferHeight);
+    }
+
+    private float contentWidth, contentHeight;
+
+    float contentWidth() {
+        return contentWidth;
+    }
+
+    float contentHeight() {
+        return contentHeight;
     }
 
     int rotateClockwise(Lens lens) {

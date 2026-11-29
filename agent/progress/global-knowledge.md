@@ -18,7 +18,7 @@ Limitless Sight is an Android AR road-navigation POC for a future wearable displ
 
 1. Camera2 enumerates logical and physical rear lenses and opens a full-field 4:3 preview.
 2. `TextureView` displays the live camera while preserving the complete frame.
-3. A latest-frame-only worker samples the preview for FFNet-78S-LowRes.
+3. A latest-frame-only worker samples only the visible camera frame (letterbox bars excluded) for FFNet-78S-LowRes, with no fixed throttle.
 4. LiteRT 1.4.2 attempts NNAPI first and explicitly falls back to CPU if initialization fails.
 5. Cityscapes class `0` is extracted as a road mask.
 6. Bottom-connected filtering, confidence scoring, and hysteresis produce a visible road region.
@@ -58,3 +58,4 @@ adb shell monkey -p app.limitlesssight.poc 1
 ```
 
 Collect private rolling logs with `tools\Collect-Diagnostics.ps1` using the same ADB server environment.
+- Per-stage timing (2026-11-29): inference is ~90% of frame time; CPU and NNAPI both give about 1 FPS. Use `tools\Run-LiveBench.ps1` to measure. See `004-live-profiling`.

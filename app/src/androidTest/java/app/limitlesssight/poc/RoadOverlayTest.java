@@ -14,6 +14,26 @@ import static org.junit.Assert.*;
 public class RoadOverlayTest {
     private static final int W = 160, H = 90, SCALE = 4;
 
+    @Test public void noiseHoleAndOccludedBottomStillGetCorridorInsideMask() {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.layout(0, 0, W * SCALE, H * SCALE);
+        byte[] mask = new byte[W * H];
+        for (int y = 30; y < H; y++) {
+            Arrays.fill(mask, y * W + 30, y * W + 130, (byte) 1);
+            if (y >= 70 && y < 76) Arrays.fill(mask, y * W + 79, y * W + 82, (byte) 0);
+            if (y >= 86) Arrays.fill(mask, y * W, (y + 1) * W, (byte) 0);
+        }
+        view.updateModel(mask, W, H);
+        view.updateModel(mask, W, H);
+        assertTrue(view.roadVisible());
+        Bitmap frame = Bitmap.createBitmap(W * SCALE, H * SCALE, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(frame));
+        int corridorPixel = frame.getPixel(80 * SCALE, 60 * SCALE);
+        assertNotEquals("Corridor missing despite small noise", frame.getPixel(35 * SCALE, 60 * SCALE), corridorPixel);
+        assertEquals("Hole must stay unpainted", 0, frame.getPixel(80 * SCALE + 2, 72 * SCALE + 2));
+    }
+
     @Test public void forkAndOcclusionDoNotReceivePaint() {
         RoadOverlayView view = new RoadOverlayView(
                 InstrumentationRegistry.getInstrumentation().getTargetContext());

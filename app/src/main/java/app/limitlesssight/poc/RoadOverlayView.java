@@ -11,6 +11,7 @@ import java.util.Arrays;
 
 final class RoadOverlayView extends View {
     private static final int W = 160, H = 90;
+    private static final int MAX_NOISE_GAP = 4, MAX_BAD_ROWS = 3;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path road = new Path();
     private final Path corridor = new Path();
@@ -138,9 +139,10 @@ final class RoadOverlayView extends View {
         }
         road.rewind();
         corridor.rewind();
-        boolean continuous = true;
+        boolean continuous = true, started = false;
+        int badRows = 0;
         for (int y = H - 1; y >= H / 3; y--) {
-            int runs = 0;
+            int runs = 0, lastEnd = -100;
             for (int x = left[y]; x <= right[y];) {
                 if (!connected[y * W + x]) {
                     x++;
@@ -149,13 +151,24 @@ final class RoadOverlayView extends View {
                 int start = x++;
                 while (x <= right[y] && connected[y * W + x]) x++;
                 road.addRect(start, y, x, y + 1, Path.Direction.CW);
-                runs++;
+                // Gaps of a few cells are mask noise, not a median or fork.
+                if (start - lastEnd > MAX_NOISE_GAP) runs++;
+                lastEnd = x;
             }
-            // Without route intent, do not choose a branch or resume beyond a gap.
-            continuous &= runs == 1;
             corridorLeft[y] = W;
             corridorRight[y] = -1;
+            if (!started) {
+                // Objects at the bottom edge (bonnet, mount) can hide the nearest road rows.
+                if (runs == 0) continue;
+                started = true;
+            }
             if (!continuous) continue;
+            if (runs != 1) {
+                // Without route intent, do not choose a branch or resume beyond a sustained split.
+                if (++badRows > MAX_BAD_ROWS) continuous = false;
+                continue;
+            }
+            badRows = 0;
             float detectedCenter = (left[y] + right[y]) * .5f;
             float center = Math.max(left[y], Math.min(right[y],
                     detectedCenter * .75f + (W - 1) * .5f * .25f));
@@ -164,6 +177,8 @@ final class RoadOverlayView extends View {
             corridorRight[y] = Math.min(right[y], Math.round(center) + halfWidth);
             corridor.addRect(corridorLeft[y], y, corridorRight[y] + 1, y + 1, Path.Direction.CW);
         }
+        // Keep guidance strictly inside detected road cells, including tolerated noise gaps.
+        if (!corridor.isEmpty()) corridor.op(road, Path.Op.INTERSECT);
         float areaRatio = area / (float) (W * H * 2 / 3);
         float rowRatio = rows / (float) (H * 2 / 3);
         confidence = Math.min(1f, areaRatio * 2.4f) * Math.min(1f, rowRatio * 1.35f);

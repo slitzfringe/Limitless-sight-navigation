@@ -21,7 +21,7 @@ import org.tensorflow.lite.nnapi.NnApiDelegate;
 
 final class FfnetRoadSegmenter implements AutoCloseable {
     interface Listener {
-        void result(byte[] roadMask, int width, int height, long latencyMs);
+        void result(byte[] roadMask, int width, int height, long latencyMs, long prepMs, long inferMs, long postMs);
         void failed(String reason);
     }
 
@@ -42,7 +42,8 @@ final class FfnetRoadSegmenter implements AutoCloseable {
     private final NnApiDelegate nnApiDelegate;
     private final String backend;
 
-    FfnetRoadSegmenter(Context context, int sampleWidth, int sampleHeight, Listener listener) throws IOException {
+    FfnetRoadSegmenter(Context context, int sampleWidth, int sampleHeight, int threads, boolean forceCpu,
+                       Listener listener) throws IOException {
         this.sampleWidth = sampleWidth;
         this.sampleHeight = sampleHeight;
         this.listener = listener;
@@ -52,9 +53,10 @@ final class FfnetRoadSegmenter implements AutoCloseable {
         NnApiDelegate delegate = null;
         String selectedBackend;
         try {
+            if (forceCpu) throw new IllegalStateException("CPU requested");
             delegate = new NnApiDelegate();
             Interpreter.Options options = new Interpreter.Options();
-            options.setNumThreads(4);
+            options.setNumThreads(threads);
             options.addDelegate(delegate);
             loaded = new Interpreter(model, options);
             selectedBackend = "NNAPI";
@@ -62,7 +64,7 @@ final class FfnetRoadSegmenter implements AutoCloseable {
             if (delegate != null) delegate.close();
             delegate = null;
             Interpreter.Options options = new Interpreter.Options();
-            options.setNumThreads(4);
+            options.setNumThreads(threads);
             loaded = new Interpreter(model, options);
             selectedBackend = "CPU";
         }
@@ -83,6 +85,10 @@ final class FfnetRoadSegmenter implements AutoCloseable {
 
     String backend() {
         return backend;
+    }
+
+    boolean idle() {
+        return !busy.get();
     }
 
     boolean submit(Bitmap bitmap) {
@@ -106,8 +112,10 @@ final class FfnetRoadSegmenter implements AutoCloseable {
                     input.put((byte) Color.blue(color));
                 }
             }
+            long prepared = System.nanoTime();
             output.rewind();
             interpreter.run(input, output);
+            long inferred = System.nanoTime();
             output.rewind();
             for (int i = 0; i < roadMask.length; i++) {
                 int bestClass = 0;
@@ -121,9 +129,13 @@ final class FfnetRoadSegmenter implements AutoCloseable {
                 }
                 roadMask[i] = (byte) (bestClass == 0 ? 1 : 0);
             }
-            long latencyMs = (System.nanoTime() - started) / 1_000_000;
+            long finished = System.nanoTime();
+            long latencyMs = (finished - started) / 1_000_000;
+            long prepMs = (prepared - started) / 1_000_000;
+            long inferMs = (inferred - prepared) / 1_000_000;
+            long postMs = (finished - inferred) / 1_000_000;
             byte[] result = roadMask.clone();
-            main.post(() -> listener.result(result, OUTPUT_W, OUTPUT_H, latencyMs));
+            main.post(() -> listener.result(result, OUTPUT_W, OUTPUT_H, latencyMs, prepMs, inferMs, postMs));
         } catch (RuntimeException error) {
             main.post(() -> listener.failed(error.getClass().getSimpleName()));
         } finally {

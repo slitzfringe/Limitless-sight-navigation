@@ -6,6 +6,8 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -50,11 +52,15 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private Spinner selector;
     private TextView status, report;
     private Button measure, rotate, live, mode, scenario, confidence;
-    private Bitmap sample, modelSample;
+    private Bitmap sample, modelSample, fullSample;
+    private Canvas modelCanvas;
+    private final Rect cropSource = new Rect(), cropTarget = new Rect();
+    private int overlayW, overlayH;
     private boolean resumed, previewReady, demo, discoveryDone, liveVision, lastRoadVisible;
     private int selected, frames;
     private float roll = Float.NaN, pitch = Float.NaN;
     private long started, lastSample, lastVision, lastModelLog, firstFrame, lastFrame;
+    private long lastCaptureMs, statStart, statFrames, statCapture, statPrep, statInfer, statPost, statUpdate;
     private int snapshots, poseSamples;
     private double meanSharpness, meanBrightness, maxRoll, pitchSum;
     private final Runnable finish = this::finishCheck;
@@ -160,8 +166,16 @@ public final class MainActivity extends Activity implements SensorEventListener,
     @Override protected void onDestroy() {
         if (sample != null) sample.recycle();
         if (modelSample != null) modelSample.recycle();
+        if (fullSample != null) fullSample.recycle();
         if (segmenter != null) segmenter.close();
         super.onDestroy();
+    }
+
+    private void alignOverlay(int width, int height) {
+        if (width == overlayW && height == overlayH) return;
+        overlayW = width;
+        overlayH = height;
+        roadOverlay.setLayoutParams(new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
     }
 
     private boolean permitted() {
@@ -256,18 +270,33 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private void toggleLiveVision() {
         if (!liveVision && segmenter == null) {
             try {
-                segmenter = new FfnetRoadSegmenter(this, MODEL_SAMPLE_W, MODEL_SAMPLE_H,
+                    segmenter = new FfnetRoadSegmenter(this, MODEL_SAMPLE_W, MODEL_SAMPLE_H,
+                            getIntent().getIntExtra("threads", 4), getIntent().getBooleanExtra("force_cpu", false),
                         new FfnetRoadSegmenter.Listener() {
-                            @Override public void result(byte[] roadMask, int width, int height, long latencyMs) {
+                            @Override public void result(byte[] roadMask, int width, int height,                             long latencyMs,
+                                                                              long prepMs, long inferMs, long postMs) {
                                 if (!liveVision) return;
+                                                            long renderStart = System.nanoTime();
                                 roadOverlay.updateModel(roadMask, width, height);
                                 long now = SystemClock.elapsedRealtime();
-                                if (roadOverlay.roadVisible() != lastRoadVisible || now - lastModelLog >= 10000) {
+                                                            statFrames++;
+                                                            statCapture += lastCaptureMs;
+                                                            statPrep += prepMs;
+                                                            statInfer += inferMs;
+                                                            statPost += postMs;
+                                                            statUpdate += (System.nanoTime() - renderStart) / 1_000_000;
+                                                            if (statStart == 0) statStart = now;
+                                                            if (roadOverlay.roadVisible() != lastRoadVisible || now - lastModelLog >= 5000) {
                                     lastRoadVisible = roadOverlay.roadVisible();
                                     lastModelLog = now;
+                                                                double seconds = Math.max(0.001, (now - statStart) / 1000d);
                                     diagnostics.event(String.format(Locale.US,
-                                            "ffnet_result latency_ms=%d road_visible=%s confidence=%.2f",
-                                            latencyMs, lastRoadVisible, roadOverlay.confidence()));
+                                                                        "ffnet_result fps=%.2f avg_ms capture=%d prep=%d infer=%d post=%d update=%d road_visible=%s confidence=%.2f",
+                                                                        statFrames / seconds, statCapture / statFrames, statPrep / statFrames,
+                                                                        statInfer / statFrames, statPost / statFrames, statUpdate / statFrames,
+                                                                        lastRoadVisible, roadOverlay.confidence()));
+                                                                statFrames = statCapture = statPrep = statInfer = statPost = statUpdate = 0;
+                                                                statStart = now;
                                 }
                             }
                             @Override public void failed(String reason) {
@@ -352,12 +381,31 @@ public final class MainActivity extends Activity implements SensorEventListener,
             updateControls();
         }
         long now = SystemClock.elapsedRealtime();
-        if (liveVision && segmenter != null && now - lastVision >= 1000) {
+        if (liveVision && segmenter != null && segmenter.idle()) {
             if (modelSample == null) {
                 modelSample = Bitmap.createBitmap(MODEL_SAMPLE_W, MODEL_SAMPLE_H, Bitmap.Config.ARGB_8888);
+                modelCanvas = new Canvas(modelSample);
             }
-            if (texture.getBitmap(modelSample) != null && segmenter.submit(modelSample)) {
-                lastVision = now;
+            float cw = camera.contentWidth(), ch = camera.contentHeight();
+            int viewW = texture.getWidth(), viewH = texture.getHeight();
+            if (cw > 0 && ch > 0 && viewW > 0 && viewH > 0) {
+                alignOverlay(Math.round(cw), Math.round(ch));
+                // Sample only the visible camera frame so letterbox bars never reach the model.
+                int fullW = Math.max(MODEL_SAMPLE_W, Math.round(MODEL_SAMPLE_W * viewW / cw));
+                int fullH = Math.max(MODEL_SAMPLE_H, Math.round(MODEL_SAMPLE_H * viewH / ch));
+                if (fullSample == null || fullSample.getWidth() != fullW || fullSample.getHeight() != fullH) {
+                    fullSample = Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888);
+                }
+                long captureStart = System.nanoTime();
+                if (texture.getBitmap(fullSample) != null) {
+                    int left = Math.round((fullW - fullW * cw / viewW) / 2f);
+                    int top = Math.round((fullH - fullH * ch / viewH) / 2f);
+                    cropSource.set(left, top, fullW - left, fullH - top);
+                    cropTarget.set(0, 0, MODEL_SAMPLE_W, MODEL_SAMPLE_H);
+                    modelCanvas.drawBitmap(fullSample, cropSource, cropTarget, null);
+                    lastCaptureMs = (System.nanoTime() - captureStart) / 1_000_000;
+                    segmenter.submit(modelSample);
+                }
             }
         }
         if (started == 0) return;
