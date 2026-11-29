@@ -31,9 +31,20 @@ Churn is the share of mask cells that change between frames 0.5 s apart while wa
 - **Light road, parked cars and scooters** are handled well; the mask stops at car sides.
 - The model was trained on European Cityscapes streets, so Indian road surfaces are the main weakness.
 
+## Experiment: fill enclosed holes in the road mask (rejected)
+Tried filling non-road patches fully enclosed by road (not touching the frame edge), limited to 150 or 400 grid cells, on the long walk clip (every 2nd frame, 755 frames). The visible metrics were identical:
+
+| Hole limit | Road visible | Mean confidence | Visible transitions | Longest hidden run | Mean cells filled per frame |
+|---|---|---|---|---|---|
+| off | 99.9% | 0.970 | 1 | 1 | 0 |
+| 150 | 99.9% | 0.970 | 1 | 1 | 17 |
+| 400 | 99.9% | 0.970 | 1 | 1 | 23 |
+
+The filter touches under 0.5% of road cells. The images show it fills potholes and small dirt patches inside the road, while the large pale or dirt areas the model calls non-road are open to the frame edge and are not filled. It would also paint over small objects in the lane, which conflicts with the rule that guidance must not cover obstacles (`RoadOverlayTest` keeps small holes unpainted). Decision: not adopted and the experiment code was removed; the real fix is a model that knows Indian road surfaces.
+
 ## Decisions and next steps
 1. Fine-tune or swap to an IDD-trained model; use these frames (after hand-labelling about 60) as a held-out Bengaluru set.
-2. Try a cheap filter first: fill enclosed holes in the bottom-connected road region and compare hidden-run and churn on both clips with this replay test.
+2. Do not spend more time on mask filters for dirt and patch surfaces (see the experiment above).
 3. Record more scenes in good daylight, rain and in traffic; `todo.md` lists them.
 4. Walking clips now also save `track.csv` (GPS every 2 s), so each frame can be matched to a place.
 
