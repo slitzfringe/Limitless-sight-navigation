@@ -53,6 +53,17 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private TextView status, report;
     private Button measure, rotate, live, record, mode, scenario, confidence;
     private ClipRecorder recorder;
+    private NavEngine nav;
+    private EditText destination;
+    private Button navigate, navMode;
+    private boolean pendingNavigate;
+    private final float[] rotation = new float[9], remapped = new float[9];
+    private final Runnable guidanceTick = new Runnable() {
+        @Override public void run() {
+            pushGuidance();
+            main.postDelayed(this, 200);
+        }
+    };
     private boolean askedLocation;
     private Bitmap sample, modelSample, fullSample;
     private Canvas modelCanvas;
@@ -75,6 +86,15 @@ public final class MainActivity extends Activity implements SensorEventListener,
         super.onCreate(state);
         diagnostics = new Diagnostics(this);
         recorder = new ClipRecorder(this);
+        nav = new NavEngine(this, new NavEngine.Listener() {
+            @Override public void message(String text) {
+                status.setText(text);
+                diagnostics.event("nav " + text);
+            }
+            @Override public void changed() {
+                navigate.setText(nav.active() ? "Stop navigation" : "Navigate");
+            }
+        });
         diagnostics.event("launch model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT);
         sensors = getSystemService(SensorManager.class);
         manager = getSystemService(CameraManager.class);
@@ -100,7 +120,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(dp(12), dp(6), dp(12), dp(6));
         controls.addView(column);
-        text(column, "STATIONARY BENCH TEST ONLY", 12).setTextColor(0xFFFFCF78);
+        text(column, "ON-FOOT TEST ONLY - NEVER WHILE RIDING OR DRIVING", 12).setTextColor(0xFFFFCF78);
         selector = new Spinner(this);
         column.addView(selector, new LinearLayout.LayoutParams(-1, dp(44)));
         selector.setContentDescription("Rear camera");
@@ -113,6 +133,22 @@ public final class MainActivity extends Activity implements SensorEventListener,
         });
         live = button(column, "Start live road detection", this::toggleLiveVision);
         record = button(column, "Record clip", this::toggleRecording);
+        destination = new EditText(this);
+        destination.setHint("Destination (e.g. Indiranagar metro)");
+        destination.setSingleLine(true);
+        destination.setTextColor(Color.WHITE);
+        destination.setHintTextColor(0xFF8899AA);
+        destination.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        destination.setOnEditorActionListener((v, action, event) -> {
+            startNavigation();
+            return true;
+        });
+        column.addView(destination, new LinearLayout.LayoutParams(-1, -2));
+        navigate = button(column, "Navigate", this::startNavigation);
+        navMode = button(column, "Mode: Walk", () -> {
+            nav.cycleMode();
+            navMode.setText("Mode: " + nav.mode());
+        });
         status = text(column, "", 14);
         report = text(column, "", 13);
         mode = button(column, "Open simulated route", this::toggleMode);
@@ -152,6 +188,10 @@ public final class MainActivity extends Activity implements SensorEventListener,
         roll = pitch = Float.NaN;
         Sensor gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
         if (gravity != null) sensors.registerListener(this, gravity, SensorManager.SENSOR_DELAY_UI);
+        Sensor rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (rotationSensor != null) sensors.registerListener(this, rotationSensor, SensorManager.SENSOR_DELAY_GAME);
+        nav.startLocation();
+        main.post(guidanceTick);
         if (demo) replay.setRunning(true);
         else openIfPossible();
         updateControls();
@@ -162,6 +202,8 @@ public final class MainActivity extends Activity implements SensorEventListener,
         if (recorder.active()) stopRecording();
         resumed = false;
         sensors.unregisterListener(this);
+        nav.stopLocation();
+        main.removeCallbacks(guidanceTick);
         closePreview("background");
         replay.setRunning(false);
         diagnostics.event("background");
@@ -174,6 +216,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
         if (fullSample != null) fullSample.recycle();
         if (segmenter != null) segmenter.close();
         recorder.close();
+        nav.close();
         super.onDestroy();
     }
 
@@ -362,7 +405,13 @@ public final class MainActivity extends Activity implements SensorEventListener,
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == LOCATION_REQUEST) {
             diagnostics.event("location_permission granted=" + (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED));
-            beginRecording();
+            nav.startLocation();
+            if (pendingNavigate) {
+                pendingNavigate = false;
+                startNavigation();
+            } else {
+                beginRecording();
+            }
             return;
         }
         if (code != CAMERA_REQUEST) return;
@@ -452,6 +501,15 @@ public final class MainActivity extends Activity implements SensorEventListener,
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
+        if (event.sensor.getType() == Sensor.TYPE_ROTATION_VECTOR) {
+            SensorManager.getRotationMatrixFromVector(rotation, event.values);
+            // Heading of the rear camera axis (-Z) in world coordinates, valid in any holding orientation.
+            double east = -rotation[2], north = -rotation[5], up = -rotation[8];
+            if (Math.hypot(east, north) > Math.abs(up) * .3) {
+                nav.setHeading((float) ((Math.toDegrees(Math.atan2(east, north)) + 360) % 360));
+            }
+            return;
+        }
         float x = event.values[0], y = event.values[1], z = event.values[2];
         roll = (float) Math.toDegrees(Math.atan2(Math.abs(y), Math.abs(x)));
         pitch = (float) Math.toDegrees(Math.atan2(z, Math.hypot(x, y)));
@@ -544,6 +602,37 @@ public final class MainActivity extends Activity implements SensorEventListener,
 
     private void logReplay() {
         diagnostics.event("simulation scenario=" + replay.scenario() + " road_overlay=" + !replay.lowConfidence());
+    }
+
+    private void startNavigation() {
+        if (nav.active()) {
+            nav.cancel();
+            status.setText("Navigation stopped.");
+            return;
+        }
+        String query = destination.getText().toString().trim();
+        if (query.isEmpty()) {
+            status.setText("Type a destination first.");
+            return;
+        }
+        if (!nav.hasPermission()) {
+            pendingNavigate = true;
+            askedLocation = true;
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+            return;
+        }
+        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(destination.getWindowToken(), 0);
+        if (!liveVision && previewReady && !lenses.isEmpty()) toggleLiveVision();
+        nav.navigateTo(query);
+    }
+
+    private void pushGuidance() {
+        float rel = nav.relativeBearing();
+        roadOverlay.setGuidance(nav.active() && !nav.arrived(), rel, nav.heading(), nav.nextTurn(),
+                nav.distanceToNextManeuver(), nav.instruction(), nav.speedKmh(),
+                nav.active() && nav.offRouteMeters() > 35, nav.minimap(60));
     }
 
     private void toggleRecording() {
