@@ -58,9 +58,11 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private Button navigate, navMode;
     private boolean pendingNavigate;
     private final float[] rotation = new float[9], remapped = new float[9];
+    private TextView gpsChip, liveChip;
     private final Runnable guidanceTick = new Runnable() {
         @Override public void run() {
             pushGuidance();
+            updateChips();
             main.postDelayed(this, 200);
         }
     };
@@ -93,6 +95,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
             }
             @Override public void changed() {
                 navigate.setText(nav.active() ? "Stop navigation" : "Navigate");
+                Ui.style(navigate, nav.active() ? Ui.Kind.DANGER : Ui.Kind.PRIMARY);
             }
         });
         diagnostics.event("launch model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT);
@@ -102,7 +105,9 @@ public final class MainActivity extends Activity implements SensorEventListener,
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(17, 24, 34));
+        root.setBackground(Ui.backdrop());
+        getWindow().setStatusBarColor(0xFF0B1220);
+        getWindow().setNavigationBarColor(0xFF0B1220);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets edges = insets.getInsets(
@@ -114,48 +119,88 @@ public final class MainActivity extends Activity implements SensorEventListener,
             }
             return insets;
         });
-        // Upright camera preview with overlays; the model feed is the same default-orientation frame as before.
+        // Status chips float over the top black bar of the preview instead of using a header row.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        gpsChip = new TextView(this);
+        liveChip = new TextView(this);
+        header.addView(gpsChip);
+        LinearLayout.LayoutParams chipGap = new LinearLayout.LayoutParams(-2, -2);
+        chipGap.setMarginStart(dp(6));
+        header.addView(liveChip, chipGap);
+        updateChips();
+
+        // Upright camera preview with overlays in a rounded frame; the model feed is the same default-orientation frame.
         FrameLayout stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
-        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
+        Ui.clipRounded(stage, Ui.R_CONTAINER);
+        LinearLayout.LayoutParams stageParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        stageParams.setMargins(dp(10), dp(6), dp(10), 0);
+        root.addView(stage, stageParams);
         FrameLayout screen = new FrameLayout(this);
         screen.setBackgroundColor(Color.BLACK);
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams headerParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        headerParams.setMargins(0, dp(8), dp(8), 0);
+        stage.addView(header, headerParams);
 
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(12), dp(4), dp(12), dp(4));
+        column.setPadding(dp(10), dp(8), dp(10), dp(8));
         root.addView(column, new LinearLayout.LayoutParams(-1, -2));
-        text(column, "ON-FOOT TEST ONLY - NEVER WHILE RIDING OR DRIVING", 11).setTextColor(0xFFFFCF78);
-        status = text(column, "", 13);
+        TextView banner = Ui.label(new TextView(this), 11, Ui.WARNING_TEXT, true);
+        banner.setText("On-foot test only. Never use while riding or driving.");
+        banner.setBackground(Ui.glass(this, Ui.R_ELEMENT, 0x60, 0x38, Ui.WARNING));
+        banner.setPadding(dp(12), dp(6), dp(12), dp(6));
+        column.addView(banner, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.glass(this, Ui.R_CONTAINER, 0x2A, 0x10, 0xFFFFFF));
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        card.setMinimumHeight(dp(64));
+        cardParams.topMargin = dp(8);
+        column.addView(card, cardParams);
+        status = Ui.label(new TextView(this), 14, Ui.TEXT, true);
         status.setMaxLines(3);
-        report = text(column, "", 12);
+        card.addView(status);
+        report = Ui.label(new TextView(this), 12, Ui.TEXT_SECONDARY, false);
         report.setMaxLines(2);
+        report.setPadding(0, dp(3), 0, 0);
+        card.addView(report);
         LinearLayout pageHost = new LinearLayout(this);
         pageHost.setOrientation(LinearLayout.VERTICAL);
-        column.addView(pageHost, new LinearLayout.LayoutParams(-1, dp(176)));
+        LinearLayout.LayoutParams hostParams = new LinearLayout.LayoutParams(-1, dp(160));
+        hostParams.topMargin = dp(6);
+        column.addView(pageHost, hostParams);
         LinearLayout setupPage = page(pageHost), livePage = page(pageHost), navPage = page(pageHost), simPage = page(pageHost);
+        // Floating capsule tab bar (Astryx TabBar pattern).
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        column.addView(tabBar, new LinearLayout.LayoutParams(-1, dp(48)));
+        tabBar.setBackground(Ui.capsule(this));
+        tabBar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(52));
+        barParams.topMargin = dp(8);
+        column.addView(tabBar, barParams);
         LinearLayout[] pages = {setupPage, livePage, navPage, simPage};
         String[] titles = {"Setup", "Live", "Navigate", "Simulate"};
         Button[] tabs = new Button[pages.length];
         for (int i = 0; i < pages.length; i++) {
             final int index = i;
             tabs[i] = new Button(this);
-            tabs[i].setAllCaps(false);
             tabs[i].setText(titles[i]);
+            Ui.styleTab(tabs[i], false);
             tabs[i].setOnClickListener(v -> {
                 for (int j = 0; j < pages.length; j++) {
                     pages[j].setVisibility(j == index ? View.VISIBLE : View.GONE);
-                    tabs[j].setBackgroundColor(j == index ? 0xFF2F6FED : 0xFF2A3647);
-                    tabs[j].setTextColor(Color.WHITE);
+                    Ui.styleTab(tabs[j], j == index);
                 }
             });
             tabBar.addView(tabs[i], new LinearLayout.LayoutParams(0, -1, 1));
         }
         selector = new Spinner(this);
+        Ui.styleSpinner(selector);
         setupPage.addView(selector, new LinearLayout.LayoutParams(-1, dp(44)));
         selector.setContentDescription("Rear camera");
         measure = button(setupPage, "Run 4-second lens check", this::checkOrRequest);
@@ -170,8 +215,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
         destination = new EditText(this);
         destination.setHint("Destination (e.g. Krishnarajapura Metro Station)");
         destination.setSingleLine(true);
-        destination.setTextColor(Color.WHITE);
-        destination.setHintTextColor(0xFF8899AA);
+        Ui.styleInput(destination);
         destination.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         destination.setOnEditorActionListener((v, action, event) -> {
             startNavigation();
@@ -275,7 +319,21 @@ public final class MainActivity extends Activity implements SensorEventListener,
                 return;
             }
             discoveryDone = true;
-            ArrayAdapter<String> options = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item);
+            ArrayAdapter<String> options = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item) {
+                @Override public View getView(int position, View convert, android.view.ViewGroup parent) {
+                    return themed(super.getView(position, convert, parent));
+                }
+                @Override public View getDropDownView(int position, View convert, android.view.ViewGroup parent) {
+                    return themed(super.getDropDownView(position, convert, parent));
+                }
+                private View themed(View row) {
+                    TextView label = (TextView) row;
+                    label.setTextColor(Ui.TEXT);
+                    label.setTextSize(14);
+                    label.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    return row;
+                }
+            };
             options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             for (int i = 0; i < lenses.size(); i++) {
                 CameraPreview.Lens lens = lenses.get(i);
@@ -727,6 +785,22 @@ public final class MainActivity extends Activity implements SensorEventListener,
         rotate.setEnabled(previewReady && started == 0);
         live.setVisibility(demo ? View.GONE : View.VISIBLE);
         live.setEnabled(previewReady && started == 0);
+        Ui.style(live, liveVision ? Ui.Kind.DANGER : Ui.Kind.PRIMARY);
+        Ui.style(record, recorder.active() ? Ui.Kind.DANGER : Ui.Kind.SECONDARY);
+        Ui.style(measure, Ui.Kind.PRIMARY);
+        if (nav != null) Ui.style(navigate, nav.active() ? Ui.Kind.DANGER : Ui.Kind.PRIMARY);
+        updateChips();
+    }
+
+    private void updateChips() {
+        if (gpsChip == null || liveChip == null) return;
+        boolean fix = nav != null && nav.hasFix();
+        gpsChip.setText(fix ? String.format(Locale.US, "GPS ±%.0f m", nav.accuracy()) : "No GPS");
+        if (fix) Ui.styleChip(gpsChip, Ui.SUCCESS_MUTED, Ui.SUCCESS, Ui.SUCCESS_TEXT);
+        else Ui.styleChip(gpsChip, Ui.WARNING_MUTED, Ui.WARNING, Ui.WARNING_TEXT);
+        liveChip.setText(liveVision ? "Live" : "Idle");
+        if (liveVision) Ui.styleChip(liveChip, Ui.SUCCESS_MUTED, Ui.SUCCESS, Ui.SUCCESS_TEXT);
+        else Ui.styleChip(liveChip, Ui.RAISED, Ui.TEXT_SECONDARY, Ui.TEXT_SECONDARY);
     }
 
     private int dp(int value) {
@@ -753,10 +827,13 @@ public final class MainActivity extends Activity implements SensorEventListener,
 
     private Button button(LinearLayout parent, String label, Runnable action) {
         Button button = new Button(this);
-        button.setAllCaps(false);
         button.setText(label);
+        Ui.style(button, Ui.Kind.SECONDARY);
         button.setOnClickListener(v -> action.run());
-        parent.addView(button, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(44));
+        params.topMargin = dp(4);
+        params.bottomMargin = dp(4);
+        parent.addView(button, params);
         return button;
     }
 

@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.View;
 import java.util.Arrays;
@@ -52,49 +54,83 @@ final class RoadOverlayView extends View {
         return navActive && !Float.isNaN(relDeg) ? Math.max(-1f, Math.min(1f, relDeg / 50f)) : 0f;
     }
 
-    private void drawHud(Canvas canvas) {
-        float density = getResources().getDisplayMetrics().density;
-        float cx = getWidth() / 2f, cy = 54 * density, r = 34 * density;
+    private final RectF box = new RectF();
+
+    /** Astryx-style capsule chip; returns its width. Align: 0 left of x, 1 centered on x, 2 right of x. */
+    private float chip(Canvas canvas, String text, float x, float y, int align, int bg, int fg, int dot, float size) {
+        float d = getResources().getDisplayMetrics().density;
+        paint.setTextSize(size * d);
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        float padX = 10 * d, height = size * d + 12 * d, dotSpace = dot != 0 ? 14 * d : 0;
+        float width = paint.measureText(text) + padX * 2 + dotSpace;
+        float left = align == 0 ? x : align == 1 ? x - width / 2 : x - width;
+        box.set(left, y, left + width, y + height);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0x99000000);
-        canvas.drawCircle(cx, cy, r, paint);
+        paint.setColor(bg);
+        canvas.drawRoundRect(box, height / 2, height / 2, paint);
+        if (dot != 0) {
+            paint.setColor(dot);
+            canvas.drawCircle(left + padX + 3.5f * d, y + height / 2, 3.5f * d, paint);
+        }
+        paint.setColor(fg);
+        paint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText(text, left + padX + dotSpace, y + height / 2 + size * d * .35f, paint);
+        return width;
+    }
+
+    private void drawHud(Canvas canvas) {
+        float d = getResources().getDisplayMetrics().density;
+        float margin = 10 * d;
+        paint.setShadowLayer(0, 0, 0, 0);
+        chip(canvas, modelDriven ? "FFNet \u00b7 NPU" : "Vision POC", margin, margin, 0, 0xC0111111, 0xFFE2E2E2, 0xFF6D9CFE, 11);
+        chip(canvas, String.format(java.util.Locale.US, "%.0f km/h", speed), getWidth() - margin, margin, 2,
+                0xC0111111, 0xFFFFFFFF, 0, 13);
+
         if (navActive) {
-            float rotation = Float.isNaN(relDeg) ? 0 : relDeg;
+            float cx = getWidth() / 2f, top = margin + 34 * d;
+            String line = offRouteNow ? "Off route \u00b7 rerouting" : instruction;
+            paint.setTextSize(14 * d);
+            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            float width = paint.measureText(line) + 56 * d + 18 * d, height = 44 * d;
+            box.set(cx - width / 2, top, cx + width / 2, top + height);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xD01B1B1B);
+            canvas.drawRoundRect(box, height / 2, height / 2, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1, d));
+            paint.setColor(0xFF303030);
+            canvas.drawRoundRect(box, height / 2, height / 2, paint);
+            paint.setStyle(Paint.Style.FILL);
+            float ax = box.left + 24 * d, ay = box.centerY(), r = 15 * d;
+            paint.setColor(0xFF474747);
+            canvas.drawCircle(ax, ay, r + 3 * d, paint);
             canvas.save();
-            canvas.rotate(rotation, cx, cy);
+            canvas.rotate(Float.isNaN(relDeg) ? 0 : relDeg, ax, ay);
             arrow.reset();
-            arrow.moveTo(cx, cy - r * .75f);
-            arrow.lineTo(cx + r * .5f, cy + r * .5f);
-            arrow.lineTo(cx, cy + r * .2f);
-            arrow.lineTo(cx - r * .5f, cy + r * .5f);
+            arrow.moveTo(ax, ay - r);
+            arrow.lineTo(ax + r * .68f, ay + r * .7f);
+            arrow.lineTo(ax, ay + r * .28f);
+            arrow.lineTo(ax - r * .68f, ay + r * .7f);
             arrow.close();
-            paint.setColor(Float.isNaN(relDeg) ? 0xFFAAAAAA : 0xFF4CE08A);
+            paint.setColor(Float.isNaN(relDeg) ? 0xFF9E9E9E : 0xFF64AF4C);
             canvas.drawPath(arrow, paint);
             canvas.restore();
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(15 * density);
-            paint.setColor(Color.WHITE);
-            paint.setShadowLayer(4, 0, 0, Color.BLACK);
-            String line = offRouteNow ? "Off route - rerouting" : instruction;
-            canvas.drawText(line, cx, cy + r + 20 * density, paint);
-            paint.clearShadowLayer();
+            paint.setColor(offRouteNow ? 0xFFFFAEA7 : 0xFFFFFFFF);
             paint.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText(line, ax + r + 14 * d, ay + 5 * d, paint);
         }
-        paint.setTextAlign(Paint.Align.RIGHT);
-        paint.setTextSize(30 * density);
-        paint.setColor(Color.WHITE);
-        paint.setShadowLayer(5, 0, 0, Color.BLACK);
-        canvas.drawText(String.format(java.util.Locale.US, "%.0f", speed), getWidth() - 18 * density, 40 * density, paint);
-        paint.setTextSize(12 * density);
-        canvas.drawText("km/h", getWidth() - 18 * density, 58 * density, paint);
-        paint.clearShadowLayer();
-        paint.setTextAlign(Paint.Align.LEFT);
+
+        if (!roadVisible) {
+            chip(canvas, "Road uncertain \u00b7 overlay hidden", margin, getHeight() - margin - 28 * d, 0,
+                    0xE0453A1C, 0xFFE3C36C, 0xFFFFCE2F, 11);
+        }
 
         if (navActive && mini.length >= 4) {
-            float mr = 62 * density, mx = getWidth() - mr - 14 * density, my = getHeight() - mr - 14 * density;
+            float mr = 48 * d, mx = getWidth() - mr - margin, my = getHeight() - mr - margin;
             float scale = mr / 60f;
             double theta = Float.isNaN(headingDeg) ? 0 : Math.toRadians(headingDeg);
-            paint.setColor(0x99000000);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xD01B1B1B);
             canvas.drawCircle(mx, my, mr, paint);
             canvas.save();
             Path clip = new Path();
@@ -110,23 +146,26 @@ final class RoadOverlayView extends View {
                 if (i == 0) line.moveTo(px, py); else line.lineTo(px, py);
             }
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(4 * density);
+            paint.setStrokeWidth(4 * d);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(0xFF4CE08A);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(0xFF64AF4C);
             canvas.drawPath(line, paint);
-            paint.setStyle(Paint.Style.FILL);
             canvas.restore();
+            paint.setStrokeWidth(Math.max(1, d));
+            paint.setColor(0xFF525252);
+            canvas.drawCircle(mx, my, mr, paint);
+            paint.setStyle(Paint.Style.FILL);
             arrow.reset();
-            arrow.moveTo(mx, my - 9 * density);
-            arrow.lineTo(mx + 6 * density, my + 7 * density);
-            arrow.lineTo(mx, my + 3 * density);
-            arrow.lineTo(mx - 6 * density, my + 7 * density);
+            arrow.moveTo(mx, my - 9 * d);
+            arrow.lineTo(mx + 6 * d, my + 7 * d);
+            arrow.lineTo(mx, my + 3 * d);
+            arrow.lineTo(mx - 6 * d, my + 7 * d);
             arrow.close();
             paint.setColor(Color.WHITE);
             canvas.drawPath(arrow, paint);
         }
     }
-
     RoadOverlayView(Context context) {
         super(context);
         setContentDescription("Experimental live road-region overlay with a conservative simulated ego-road corridor.");
@@ -303,24 +342,16 @@ final class RoadOverlayView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        paint.setTextSize(16 * getResources().getDisplayMetrics().scaledDensity);
-        paint.setColor(0xFFFFCF78);
-        canvas.drawText(modelDriven ? "LIVE FFNET ROAD ML · EGO CORRIDOR CANDIDATE"
-                : "LIVE VISION POC · EGO CORRIDOR CANDIDATE", 18, 28, paint);
         drawHud(canvas);
-        if (!roadVisible) {
-            paint.setColor(Color.WHITE);
-            canvas.drawText("Road region uncertain — overlay hidden", 18, 56, paint);
-            return;
-        }
+        if (!roadVisible) return;
 
         float sx = getWidth() / (float) W, sy = getHeight() / (float) H;
         canvas.save();
         canvas.scale(sx, sy);
         paint.setAntiAlias(false);
-        paint.setColor(0x356DF4EC);
+        paint.setColor(0x306D9CFE);
         canvas.drawPath(road, paint);
-        paint.setColor(0x4058A6FF);
+        paint.setColor(0x486D9CFE);
         canvas.drawPath(corridor, paint);
         paint.setAntiAlias(true);
         canvas.clipPath(corridor);
@@ -355,7 +386,7 @@ final class RoadOverlayView extends View {
         chevron.lineTo(x, y - radius * .2f);
         chevron.lineTo(x - radius, y + radius * .8f);
         chevron.close();
-        paint.setColor(navActive ? 0xD94CE08A : 0xD96DF4EC);
+        paint.setColor(navActive ? 0xE064AF4C : 0xE0F1F1F1);
         canvas.drawPath(chevron, paint);
     }
 
