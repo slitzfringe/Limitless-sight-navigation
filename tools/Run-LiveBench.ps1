@@ -19,6 +19,13 @@ for ($attempt = 0; $attempt -lt 6 -and (-not ($m -and $m.Success)); $attempt++) 
     & $adb shell rm -f /sdcard/ui.xml
     & $adb shell uiautomator dump /sdcard/ui.xml 2>&1 | Out-Null
     $xml = (& $adb shell cat /sdcard/ui.xml) -join ''
+    $tab = [regex]::Match($xml, 'text="Live"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+    if ($tab.Success -and $xml -notmatch 'text="Start live road detection"') {
+        & $adb shell input tap (([int]$tab.Groups[1].Value + [int]$tab.Groups[3].Value) / 2) (([int]$tab.Groups[2].Value + [int]$tab.Groups[4].Value) / 2)
+        Start-Sleep 1
+        & $adb shell uiautomator dump /sdcard/ui.xml 2>&1 | Out-Null
+        $xml = (& $adb shell cat /sdcard/ui.xml) -join ''
+    }
     $m = [regex]::Match($xml, 'text="Start live road detection"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
     if (-not $m.Success) { Start-Sleep 2 }
 }

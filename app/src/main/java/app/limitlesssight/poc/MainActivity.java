@@ -101,7 +101,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(17, 24, 34));
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -114,27 +114,72 @@ public final class MainActivity extends Activity implements SensorEventListener,
             }
             return insets;
         });
-        ScrollView controls = new ScrollView(this);
-        root.addView(controls, new LinearLayout.LayoutParams(dp(260), -1));
+        // The camera preview and every overlay live in a landscape holder that is rotated -90 inside a portrait stage.
+        FrameLayout stage = new FrameLayout(this);
+        stage.setBackgroundColor(Color.BLACK);
+        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout screen = new FrameLayout(this);
+        screen.setBackgroundColor(Color.BLACK);
+        stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int w = r - l, h = b - t;
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) screen.getLayoutParams();
+            if (params.width != h || params.height != w) {
+                params.width = h;
+                params.height = w;
+                params.gravity = Gravity.CENTER;
+                screen.setLayoutParams(params);
+            }
+            screen.setRotation(-90);
+        });
+
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(12), dp(6), dp(12), dp(6));
-        controls.addView(column);
-        text(column, "ON-FOOT TEST ONLY - NEVER WHILE RIDING OR DRIVING", 12).setTextColor(0xFFFFCF78);
+        column.setPadding(dp(12), dp(4), dp(12), dp(4));
+        root.addView(column, new LinearLayout.LayoutParams(-1, -2));
+        text(column, "ON-FOOT TEST ONLY - NEVER WHILE RIDING OR DRIVING", 11).setTextColor(0xFFFFCF78);
+        status = text(column, "", 13);
+        status.setMaxLines(3);
+        report = text(column, "", 12);
+        report.setMaxLines(2);
+        LinearLayout pageHost = new LinearLayout(this);
+        pageHost.setOrientation(LinearLayout.VERTICAL);
+        column.addView(pageHost, new LinearLayout.LayoutParams(-1, dp(176)));
+        LinearLayout setupPage = page(pageHost), livePage = page(pageHost), navPage = page(pageHost), simPage = page(pageHost);
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        column.addView(tabBar, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout[] pages = {setupPage, livePage, navPage, simPage};
+        String[] titles = {"Setup", "Live", "Navigate", "Simulate"};
+        Button[] tabs = new Button[pages.length];
+        for (int i = 0; i < pages.length; i++) {
+            final int index = i;
+            tabs[i] = new Button(this);
+            tabs[i].setAllCaps(false);
+            tabs[i].setText(titles[i]);
+            tabs[i].setOnClickListener(v -> {
+                for (int j = 0; j < pages.length; j++) {
+                    pages[j].setVisibility(j == index ? View.VISIBLE : View.GONE);
+                    tabs[j].setBackgroundColor(j == index ? 0xFF2F6FED : 0xFF2A3647);
+                    tabs[j].setTextColor(Color.WHITE);
+                }
+            });
+            tabBar.addView(tabs[i], new LinearLayout.LayoutParams(0, -1, 1));
+        }
         selector = new Spinner(this);
-        column.addView(selector, new LinearLayout.LayoutParams(-1, dp(44)));
+        setupPage.addView(selector, new LinearLayout.LayoutParams(-1, dp(44)));
         selector.setContentDescription("Rear camera");
-        measure = button(column, "Run 4-second lens check", this::checkOrRequest);
-        rotate = button(column, "Rotate preview 90°", () -> {
+        measure = button(setupPage, "Run 4-second lens check", this::checkOrRequest);
+        rotate = button(setupPage, "Rotate preview 90°", () -> {
             if (lenses.isEmpty()) return;
             int offset = camera.rotateClockwise(lenses.get(selected));
             status.setText("Preview rotation adjusted by " + offset + "°. Use the setting that keeps the horizon level.");
             diagnostics.event("preview_rotation lens=" + lenses.get(selected).key() + " offset_deg=" + offset);
         });
-        live = button(column, "Start live road detection", this::toggleLiveVision);
-        record = button(column, "Record clip", this::toggleRecording);
+        live = button(livePage, "Start live road detection", this::toggleLiveVision);
+        record = button(livePage, "Record clip", this::toggleRecording);
         destination = new EditText(this);
-        destination.setHint("Destination (e.g. Indiranagar metro)");
+        destination.setHint("Destination (e.g. Krishnarajapura Metro Station)");
         destination.setSingleLine(true);
         destination.setTextColor(Color.WHITE);
         destination.setHintTextColor(0xFF8899AA);
@@ -143,30 +188,26 @@ public final class MainActivity extends Activity implements SensorEventListener,
             startNavigation();
             return true;
         });
-        column.addView(destination, new LinearLayout.LayoutParams(-1, -2));
-        navigate = button(column, "Navigate", this::startNavigation);
-        navMode = button(column, "Mode: Walk", () -> {
+        navPage.addView(destination, new LinearLayout.LayoutParams(-1, -2));
+        navigate = button(navPage, "Navigate", this::startNavigation);
+        navMode = button(navPage, "Mode: Walk", () -> {
             nav.cycleMode();
             navMode.setText("Mode: " + nav.mode());
         });
-        status = text(column, "", 14);
-        report = text(column, "", 13);
-        mode = button(column, "Open simulated route", this::toggleMode);
-        scenario = button(column, "Next manoeuvre", () -> {
+        mode = button(simPage, "Open simulated route", this::toggleMode);
+        scenario = button(simPage, "Next manoeuvre", () -> {
             replay.next();
             logReplay();
         });
-        confidence = button(column, "Simulate low confidence", () -> {
+        confidence = button(simPage, "Simulate low confidence", () -> {
             replay.toggleConfidence();
             confidence.setText(replay.lowConfidence() ? "Restore confidence" : "Simulate low confidence");
             logReplay();
         });
         scenario.setVisibility(View.GONE);
         confidence.setVisibility(View.GONE);
+        tabs[0].performClick();
 
-        FrameLayout screen = new FrameLayout(this);
-        screen.setBackgroundColor(Color.BLACK);
-        root.addView(screen, new LinearLayout.LayoutParams(0, -1, 1));
         texture = new TextureView(this);
         texture.setSurfaceTextureListener(this);
         screen.addView(texture, new FrameLayout.LayoutParams(-1, -1));
@@ -711,6 +752,14 @@ public final class MainActivity extends Activity implements SensorEventListener,
         text.setPadding(0, dp(4), 0, dp(4));
         parent.addView(text);
         return text;
+    }
+
+    private LinearLayout page(LinearLayout host) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER_VERTICAL);
+        host.addView(page, new LinearLayout.LayoutParams(-1, -1));
+        return page;
     }
 
     private Button button(LinearLayout parent, String label, Runnable action) {

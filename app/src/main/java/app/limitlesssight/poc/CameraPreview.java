@@ -196,13 +196,7 @@ final class CameraPreview {
     void transform(Lens lens) {
         int width = texture.getWidth(), height = texture.getHeight();
         if (width <= 0 || height <= 0 || texture.getDisplay() == null) return;
-        int rotation = texture.getDisplay().getRotation();
-        int orientation = texture.getResources().getConfiguration().orientation;
-        if (orientation == Configuration.ORIENTATION_LANDSCAPE && rotation % 2 == 0) {
-            rotation = Surface.ROTATION_90;
-        } else if (orientation == Configuration.ORIENTATION_PORTRAIT && rotation % 2 != 0) {
-            rotation = Surface.ROTATION_0;
-        }
+        int rotation = Surface.ROTATION_90; // camera content stays in the landscape orientation; the holder view rotates it
         int degrees = (lens.sensorAngle - 90 * rotation + rotationOffset + 360) % 360;
         int bufferWidth = lens.size.getWidth(), bufferHeight = lens.size.getHeight();
         boolean quarterTurn = degrees == 90 || degrees == 270;
