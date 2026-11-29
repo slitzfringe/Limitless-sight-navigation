@@ -10,7 +10,7 @@ Limitless Sight is an Android proof of concept for eyes-forward augmented-realit
 - Camera2 lens discovery, selection, rotation correction, and calibration checks
 - Xiaomi 14 Civi support with Camera 3 physical ultra-wide selected by default
 - Full-field 4:3 landscape preview; narrow side bars are retained to avoid cropping
-- On-device FFNet-78S-LowRes UINT8 road segmentation through LiteRT/NNAPI
+- On-device FFNet-78S-LowRes UINT8 road segmentation through LiteRT on the Hexagon NPU (QNN HTP), falling back to the Adreno GPU and then the CPU
 - Confidence-gated road overlay and simulated guidance chevrons
 - Private rolling diagnostics; no camera frames, audio, or location are recorded
 
@@ -21,7 +21,7 @@ Camera2 selected lens
         |
         +--> TextureView live preview --------------------------+
         |                                                       |
-        +--> latest-frame sampling --> LiteRT/NNAPI FFNet       |
+        +--> latest-frame sampling --> LiteRT + QNN HTP NPU FFNet       |
                                       --> road mask             |
                                       --> connected road region |
                                       --> confidence gate       |
@@ -54,7 +54,7 @@ See [Specs/001-ar-road-navigation-poc/quickstart.md](Specs/001-ar-road-navigatio
 ## Verified status and limitations
 
 - Camera 3 physical ultra-wide is approximately 99° horizontal FOV.
-- FFNet-78S-LowRes runs at roughly 0.66–0.74 seconds per inference on the Xiaomi through NNAPI (about 1.4 FPS).
+- FFNet-78S-LowRes takes about 15 ms per inference on the Xiaomi's Hexagon NPU (QNN HTP), and the live loop runs at roughly 15–29 FPS. The CPU path takes about 1 s (1 FPS) and the Adreno GPU about 130–180 ms.
 - The current model is trained on Cityscapes and is not sufficiently accurate for Bengaluru roads.
 - Destination search, GPS route progress, rerouting, road-plane calibration, and route-aware chevrons are not implemented.
 - Google Navigation SDK and Mappls both require credentials and commercial/terms review; no provider key is committed.

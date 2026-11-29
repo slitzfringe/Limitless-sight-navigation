@@ -36,7 +36,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private static final int CAMERA_REQUEST = 7;
     private static final long SAMPLE_MS = 4000;
     private static final int SAMPLE_W = 160, SAMPLE_H = 90;
-    private static final int MODEL_SAMPLE_W = 512, MODEL_SAMPLE_H = 256;
+    private static final int MODEL_SAMPLE_W = 1024, MODEL_SAMPLE_H = 512;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, Result> results = new LinkedHashMap<>();
     private final int[] pixels = new int[SAMPLE_W * SAMPLE_H];
@@ -271,7 +271,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
         if (!liveVision && segmenter == null) {
             try {
                     segmenter = new FfnetRoadSegmenter(this, MODEL_SAMPLE_W, MODEL_SAMPLE_H,
-                            getIntent().getIntExtra("threads", 4), getIntent().getBooleanExtra("force_cpu", false),
+                            getIntent().getIntExtra("threads", 4), getIntent().hasExtra("backend") ? getIntent().getStringExtra("backend") : "auto",
                         new FfnetRoadSegmenter.Listener() {
                             @Override public void result(byte[] roadMask, int width, int height,                             long latencyMs,
                                                                               long prepMs, long inferMs, long postMs) {

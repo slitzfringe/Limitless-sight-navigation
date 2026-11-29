@@ -20,10 +20,10 @@ Last updated: 2026-11-29
 
 | 2026-11-29 | Fixed painting across non-road gaps and stopped simulated chevrons at ambiguous splits. Pixel-level regression failed before and passed after on the Civi. |
 | 2026-11-29 | Added per-stage timing, removed the 1 s vision throttle, cropped the model sample and overlay to the visible camera frame (no letterbox leakage), tolerated small mask noise in the corridor, and verified live on a stationary road with Camera 3. |
+| 2026-11-29 | Found that NNAPI was silently running on the CPU, then moved inference to the Hexagon NPU through the QNN HTP delegate (about 15 ms per frame, live loop 15-29 FPS) with GPU and CPU fallbacks. Optimised preprocessing to 1-5 ms. See issue.md. |
 
 ## Pending
 
-- Reach or approach the proposed 10 FPS perception target using Qualcomm QNN or a smaller INT8 model.
 - Fine-tune and evaluate perception for Bengaluru/Indian roads.
 - Derive the ego carriageway, kerbs, lane boundaries, and left-side traffic corridor.
 - Add camera calibration and perspective road-plane projection.

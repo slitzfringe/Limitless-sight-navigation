@@ -6,6 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
+import android.util.Log;
+import com.qualcomm.qti.QnnDelegate;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -17,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.tensorflow.lite.DataType;
 import org.tensorflow.lite.Interpreter;
+import org.tensorflow.lite.gpu.GpuDelegate;
 import org.tensorflow.lite.nnapi.NnApiDelegate;
 
 final class FfnetRoadSegmenter implements AutoCloseable {
@@ -37,38 +41,67 @@ final class FfnetRoadSegmenter implements AutoCloseable {
     private final ByteBuffer output = ByteBuffer.allocateDirect(OUTPUT_W * OUTPUT_H * CLASSES)
             .order(ByteOrder.nativeOrder());
     private final byte[] roadMask = new byte[OUTPUT_W * OUTPUT_H];
+    private final byte[] inputBytes = new byte[INPUT_W * INPUT_H * 3];
+    private final byte[] outputBytes = new byte[OUTPUT_W * OUTPUT_H * CLASSES];
     private final Interpreter interpreter;
     private final Listener listener;
-    private final NnApiDelegate nnApiDelegate;
+    private final AutoCloseable accelerator;
     private final String backend;
 
-    FfnetRoadSegmenter(Context context, int sampleWidth, int sampleHeight, int threads, boolean forceCpu,
+    FfnetRoadSegmenter(Context context, int sampleWidth, int sampleHeight, int threads, String requested,
                        Listener listener) throws IOException {
         this.sampleWidth = sampleWidth;
         this.sampleHeight = sampleHeight;
         this.listener = listener;
         pixels = new int[sampleWidth * sampleHeight];
         MappedByteBuffer model = mapAsset(context, "models/ffnet_78s_lowres/ffnet_78s_lowres.tflite");
-        Interpreter loaded;
-        NnApiDelegate delegate = null;
-        String selectedBackend;
-        try {
-            if (forceCpu) throw new IllegalStateException("CPU requested");
-            delegate = new NnApiDelegate();
-            Interpreter.Options options = new Interpreter.Options();
-            options.setNumThreads(threads);
-            options.addDelegate(delegate);
-            loaded = new Interpreter(model, options);
-            selectedBackend = "NNAPI";
-        } catch (RuntimeException error) {
-            if (delegate != null) delegate.close();
-            delegate = null;
-            Interpreter.Options options = new Interpreter.Options();
-            options.setNumThreads(threads);
-            loaded = new Interpreter(model, options);
-            selectedBackend = "CPU";
+        Interpreter loaded = null;
+        AutoCloseable handle = null;
+        String selectedBackend = "CPU";
+        String[] candidates = "auto".equals(requested) ? new String[] {"qnn", "gpu"}
+                : "cpu".equals(requested) ? new String[0] : new String[] {requested};
+        for (String candidate : candidates) {
+            try {
+                Interpreter.Options options = new Interpreter.Options();
+                options.setNumThreads(threads);
+                if ("gpu".equals(candidate)) {
+                    GpuDelegate gpu = new GpuDelegate(new GpuDelegate.Options()
+                            .setPrecisionLossAllowed(true)
+                            .setInferencePreference(GpuDelegate.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED));
+                    handle = gpu;
+                    options.addDelegate(gpu);
+                } else if ("qnn".equals(candidate)) {
+                    String libDir = context.getApplicationInfo().nativeLibraryDir;
+                    Os.setenv("ADSP_LIBRARY_PATH", libDir + ";/system/lib/rfsa/adsp;/vendor/lib/rfsa/adsp;/dsp", true);
+                    QnnDelegate.Options qnn = new QnnDelegate.Options();
+                    qnn.setBackendType(QnnDelegate.Options.BackendType.HTP_BACKEND);
+                    qnn.setSkelLibraryDir(libDir);
+                    qnn.setHtpPerformanceMode(QnnDelegate.Options.HtpPerformanceMode.HTP_PERFORMANCE_BURST);
+                    qnn.setHtpPrecision(QnnDelegate.Options.HtpPrecision.HTP_PRECISION_QUANTIZED);
+                    QnnDelegate delegate = new QnnDelegate(qnn);
+                    handle = delegate;
+                    options.addDelegate(delegate);
+                } else {
+                    NnApiDelegate nnapi = new NnApiDelegate();
+                    handle = nnapi;
+                    options.addDelegate(nnapi);
+                }
+                loaded = new Interpreter(model, options);
+                selectedBackend = "gpu".equals(candidate) ? "GPU" : "qnn".equals(candidate) ? "QNN-HTP" : "NNAPI";
+                break;
+            } catch (Exception | Error error) {
+                Log.w("LimitlessSight", "accelerator_failed backend=" + candidate + " " + error);
+                closeQuietly(handle);
+                handle = null;
+                loaded = null;
+            }
         }
-        nnApiDelegate = delegate;
+        if (loaded == null) {
+            Interpreter.Options options = new Interpreter.Options();
+            options.setNumThreads(threads);
+            loaded = new Interpreter(model, options);
+        }
+        accelerator = handle;
         interpreter = loaded;
         backend = selectedBackend;
         int[] inputShape = interpreter.getInputTensor(0).shape();
@@ -101,27 +134,29 @@ final class FfnetRoadSegmenter implements AutoCloseable {
     private void run() {
         try {
             long started = System.nanoTime();
-            input.rewind();
             for (int y = 0; y < INPUT_H; y++) {
-                int sourceY = y * sampleHeight / INPUT_H;
-                int row = sourceY * sampleWidth;
+                int row = (y * sampleHeight / INPUT_H) * sampleWidth;
+                int out = y * INPUT_W * 3;
                 for (int x = 0; x < INPUT_W; x++) {
                     int color = pixels[row + x * sampleWidth / INPUT_W];
-                    input.put((byte) Color.red(color));
-                    input.put((byte) Color.green(color));
-                    input.put((byte) Color.blue(color));
+                    inputBytes[out++] = (byte) (color >> 16);
+                    inputBytes[out++] = (byte) (color >> 8);
+                    inputBytes[out++] = (byte) color;
                 }
             }
+            input.rewind();
+            input.put(inputBytes);
             long prepared = System.nanoTime();
             output.rewind();
             interpreter.run(input, output);
             long inferred = System.nanoTime();
             output.rewind();
-            for (int i = 0; i < roadMask.length; i++) {
+            output.get(outputBytes);
+            for (int i = 0, offset = 0; i < roadMask.length; i++, offset += CLASSES) {
                 int bestClass = 0;
-                int best = output.get() & 0xFF;
+                int best = outputBytes[offset] & 0xFF;
                 for (int c = 1; c < CLASSES; c++) {
-                    int value = output.get() & 0xFF;
+                    int value = outputBytes[offset + c] & 0xFF;
                     if (value > best) {
                         best = value;
                         bestClass = c;
@@ -159,9 +194,17 @@ final class FfnetRoadSegmenter implements AutoCloseable {
         return true;
     }
 
+    private static void closeQuietly(AutoCloseable closeable) {
+        if (closeable == null) return;
+        try {
+            closeable.close();
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override public void close() {
         worker.shutdownNow();
         interpreter.close();
-        if (nnApiDelegate != null) nnApiDelegate.close();
+        closeQuietly(accelerator);
     }
 }

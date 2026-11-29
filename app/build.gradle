@@ -16,10 +16,17 @@ android {
     androidResources {
         noCompress 'tflite'
     }
+    packagingOptions {
+        // The Hexagon skel libraries must exist as files so the DSP loader can find them.
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 dependencies {
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     implementation 'com.google.ai.edge.litert:litert:1.4.2'
+    implementation 'com.google.ai.edge.litert:litert-gpu:1.4.2'
+    implementation 'com.qualcomm.qti:qnn-tflite-delegate:2.27.0'
+    implementation 'com.qualcomm.qti:qnn-runtime:2.27.0'
 }
