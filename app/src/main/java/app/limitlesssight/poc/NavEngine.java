@@ -32,10 +32,10 @@ final class NavEngine {
     private static final String[] ENDPOINTS = {"routed-foot", "routed-bike", "routed-car"};
     private static final double LOOKAHEAD_M = 15, OFF_ROUTE_M = 35;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-    private static final String SEARCH_URL = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=";
-    private static final String ROUTE_URL =
-            "https://routing.openstreetmap.de/%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true";
-    private static final String[] ALLOWED_HOSTS = {"nominatim.openstreetmap.org", "routing.openstreetmap.de"};
+    private static final String SEARCH_URL = BuildConfig.SEARCH_URL;
+    private static final String ROUTE_URL = BuildConfig.ROUTE_URL;
+    private static final String[] ALLOWED_HOSTS = {
+            android.net.Uri.parse(SEARCH_URL).getHost(), android.net.Uri.parse(ROUTE_URL).getHost()};
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -59,7 +59,8 @@ final class NavEngine {
     private double along, offRoute;
     private boolean routing, active, arrived;
     private long lastRerouteMs;
-    private float heading = Float.NaN;
+    private float heading = Float.NaN, rawHeading = Float.NaN, compassOffset;
+    private int compassSamples;
 
     private static final class Step {
         final String type, modifier, name;
@@ -108,12 +109,25 @@ final class NavEngine {
         io.shutdown();
     }
 
+    /** Raw compass heading of the camera axis; the learned GPS-course correction is applied on read. */
     void setHeading(float degrees) {
-        heading = degrees;
+        rawHeading = degrees;
+        heading = Float.isNaN(degrees) ? Float.NaN : RouteMath.normalize(degrees + compassOffset);
     }
 
     float heading() {
         return heading;
+    }
+
+    /** Learns the compass error while walking: GPS course is truth when the camera looks roughly along it. */
+    private void learnCompass(Location fix) {
+        if (!fix.hasBearing() || fix.getSpeed() < 1.2f || Float.isNaN(rawHeading)) return;
+        float updated = RouteMath.learnCompassOffset(compassOffset, fix.getBearing(), rawHeading, compassSamples == 0);
+        if (!Float.isNaN(updated)) {
+            compassOffset = updated;
+            compassSamples++;
+            heading = RouteMath.normalize(rawHeading + compassOffset);
+        }
     }
 
     int cycleMode() {
@@ -260,6 +274,7 @@ final class NavEngine {
         lastFixTime = fixTime;
         float speed = location.hasSpeed() ? location.getSpeed() : 0f;
         float course = location.hasBearing() ? location.getBearing() : Float.NaN;
+        learnCompass(location);
         RouteMath.Projection fix = RouteMath.projectDirected(lat, lon, cumulative, location.getLatitude(), location.getLongitude(),
                 from, to, course, speed);
         double target = wide ? fix.along : RouteMath.limitAdvance(along, fix.along, seconds, speed);

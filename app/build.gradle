@@ -12,6 +12,13 @@ android {
         versionCode 1
         versionName '0.1.0-bench'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // Swap the public OSM demo servers for your own with -PsearchUrl=... -ProuteUrl=... (https only).
+        // searchUrl ends right before the query text; routeUrl takes (profile, fromLon, fromLat, toLon, toLat).
+        buildConfigField 'String', 'SEARCH_URL', "\"${project.findProperty('searchUrl') ?: 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q='}\""
+        buildConfigField 'String', 'ROUTE_URL', "\"${project.findProperty('routeUrl') ?: 'https://routing.openstreetmap.de/%s/route/v1/driving/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true'}\""
+    }
+    buildFeatures {
+        buildConfig true
     }
     androidResources {
         noCompress 'tflite'

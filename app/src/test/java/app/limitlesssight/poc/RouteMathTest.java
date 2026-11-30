@@ -10,6 +10,16 @@ import org.junit.Test;
 public class RouteMathTest {
     private static final double DELTA = 0.5;
 
+    @Test public void compassOffsetIsLearnedAndGlancesAreIgnored() {
+        float first = RouteMath.learnCompassOffset(0, 90, 60, true);
+        assertEquals(30f, first, 0.01f);
+        // Looking 80 degrees aside is rejected
+        assertTrue(Float.isNaN(RouteMath.learnCompassOffset(first, 90, 140, false)));
+        // A small disagreement nudges the offset slowly, across the 0/360 wrap
+        float next = RouteMath.learnCompassOffset(30f, 5, 340, false);
+        assertEquals(30f + 0.2f * -5f, next, 0.01f);
+    }
+
     @Test public void distanceMatchesKnownDegreeLength() {
         // One degree of latitude is about 111.2 km.
         assertEquals(111_195, RouteMath.distance(12, 77, 13, 77), 100);

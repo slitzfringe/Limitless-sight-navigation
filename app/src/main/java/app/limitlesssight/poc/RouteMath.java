@@ -39,6 +39,23 @@ final class RouteMath {
         return ((target - heading) % 360f + 540f) % 360f - 180f;
     }
 
+    static float normalize(float degrees) {
+        return (degrees % 360f + 360f) % 360f;
+    }
+
+    /**
+     * New compass correction from one GPS course sample, or NaN when the sample is rejected.
+     * Samples where the corrected camera heading is more than 50 degrees from the course are
+     * treated as the user looking aside, unless this is the first sample (nothing learned yet).
+     */
+    static float learnCompassOffset(float offset, float course, float rawHeading, boolean first) {
+        float error = relativeBearing(course, normalize(rawHeading + offset));
+        if (!first && Math.abs(error) > COMPASS_GLANCE_DEG) return Float.NaN;
+        return first ? error + offset : offset + COMPASS_GAIN * error;
+    }
+
+    static final float COMPASS_GLANCE_DEG = 50, COMPASS_GAIN = 0.2f;
+
     static double[] cumulative(double[] lat, double[] lon) {
         double[] cumulative = new double[lat.length];
         for (int i = 1; i < lat.length; i++) {
