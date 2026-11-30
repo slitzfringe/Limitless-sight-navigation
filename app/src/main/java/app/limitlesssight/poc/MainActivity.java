@@ -245,6 +245,7 @@ public final class MainActivity extends Activity implements SensorEventListener,
         texture.setSurfaceTextureListener(this);
         screen.addView(texture, new FrameLayout.LayoutParams(-1, -1));
         roadOverlay = new RoadOverlayView(this);
+        roadOverlay.setEnhanced(true);
         roadOverlay.setVisibility(View.GONE);
         screen.addView(roadOverlay, new FrameLayout.LayoutParams(-1, -1));
         replay = new ReplayView(this);
@@ -717,6 +718,8 @@ public final class MainActivity extends Activity implements SensorEventListener,
     }
 
     private void pushGuidance() {
+        // Gravity z is positive when the screen faces the sky, so the rear camera then looks down.
+        roadOverlay.setPitch(-pitch);
         float rel = nav.relativeBearing();
         roadOverlay.setGuidance(nav.active() && !nav.arrived(), rel, nav.heading(), nav.nextTurn(),
                 nav.distanceToNextManeuver(), nav.instruction(), nav.speedKmh(),

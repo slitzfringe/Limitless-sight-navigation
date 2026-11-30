@@ -52,6 +52,28 @@ public class RouteMathTest {
         assertEquals(cum[1], RouteMath.project(lat, lon, cum, 12.002, 77.0, 0, 0).along, 1e-6);
     }
 
+    @Test public void directedProjectionPicksTheBranchYouTravelOn() {
+        // A hairpin: north along lon 77.0, then south along lon 77.00005 (about 5 m apart).
+        double[] lat = {12.000, 12.001, 12.002, 12.001, 12.000};
+        double[] lon = {77.0, 77.0, 77.0, 77.00005, 77.00005};
+        double[] cum = RouteMath.cumulative(lat, lon);
+        // Standing on the outbound leg but heading south: the return leg is the right match.
+        RouteMath.Projection south = RouteMath.projectDirected(lat, lon, cum, 12.0005, 77.0, 0, 3, 180f, 3f);
+        assertEquals(3, south.segment);
+        // Heading north on the same spot: stay on the outbound leg.
+        assertEquals(0, RouteMath.projectDirected(lat, lon, cum, 12.0005, 77.0, 0, 3, 0f, 3f).segment);
+        // Too slow to trust the course: nearest segment wins.
+        assertEquals(0, RouteMath.projectDirected(lat, lon, cum, 12.0005, 77.0, 0, 3, 180f, 0.2f).segment);
+    }
+
+    @Test public void advanceIsLimitedByTravelSpeed() {
+        // Walking at 1.4 m/s for 1 s may advance about 2*3*1 + 15 = 21 m at most.
+        assertEquals(121, RouteMath.limitAdvance(100, 500, 1, 1.4f), 1e-6);
+        assertEquals(105, RouteMath.limitAdvance(100, 105, 1, 1.4f), 1e-6);
+        // Backwards fixes are not clamped here; the caller keeps progress monotonic.
+        assertEquals(90, RouteMath.limitAdvance(100, 90, 1, 1.4f), 1e-6);
+    }
+
     @Test public void coordinateValidation() {
         assertTrue(RouteMath.validCoordinate(12.97, 77.59));
         assertFalse(RouteMath.validCoordinate(91, 0));

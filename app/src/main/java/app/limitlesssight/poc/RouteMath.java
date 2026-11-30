@@ -72,6 +72,43 @@ final class RouteMath {
     }
 
     /**
+     * Like {@link #project} but, when the user is moving, prefers route segments that point the way they travel.
+     * This keeps progress on the right branch at hairpins, flyovers and parallel roads. A segment against the
+     * course of travel costs {@link #WRONG_WAY_PENALTY_M} extra metres.
+     */
+    static Projection projectDirected(double[] lat, double[] lon, double[] cumulative, double pLat, double pLon,
+            int from, int to, float courseDeg, float speedMps) {
+        if (Float.isNaN(courseDeg) || speedMps < MIN_COURSE_SPEED_MPS) {
+            return project(lat, lon, cumulative, pLat, pLon, from, to);
+        }
+        double cosLat = Math.cos(Math.toRadians(pLat));
+        double bestCost = Double.MAX_VALUE, bestMeters = 0, bestAlong = 0;
+        int best = Math.max(0, from);
+        int last = Math.min(lat.length - 2, to);
+        for (int i = Math.max(0, from); i <= last; i++) {
+            Projection p = project(lat, lon, cumulative, pLat, pLon, i, i);
+            float segment = bearing(lat[i], lon[i], lat[i + 1], lon[i + 1]);
+            double cost = p.meters + (Math.abs(relativeBearing(segment, courseDeg)) > 100 ? WRONG_WAY_PENALTY_M : 0);
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = i;
+                bestMeters = p.meters;
+                bestAlong = p.along;
+            }
+        }
+        return new Projection(best, bestMeters, bestAlong);
+    }
+
+    /** Limits how far progress along the route may advance between two fixes; a bad fix cannot teleport the user. */
+    static double limitAdvance(double previousAlong, double newAlong, double seconds, float speedMps) {
+        double allowed = Math.max(speedMps, MIN_ALLOWED_SPEED_MPS) * Math.max(seconds, 0.5) * 2 + ADVANCE_SLACK_M;
+        return Math.min(newAlong, previousAlong + allowed);
+    }
+
+    static final double WRONG_WAY_PENALTY_M = 25, ADVANCE_SLACK_M = 15, MIN_ALLOWED_SPEED_MPS = 3;
+    static final float MIN_COURSE_SPEED_MPS = 1.0f;
+
+    /**
      * Cleans a typed destination: trims, collapses whitespace, drops control characters and limits length.
      * Returns null when nothing usable is left.
      */

@@ -35,6 +35,99 @@ final class RoadOverlayView extends View {
     private String instruction = "";
     private float[] mini = new float[0];
     private final Path arrow = new Path();
+    // Enhanced mode: temporal smoothing, left-lane lean with route intent and ground-plane chevrons.
+    private static final float VFOV_DEG = 75f, CAMERA_HEIGHT_M = 1.4f;
+    private boolean enhanced, hasHistory;
+    private float pitchDeg, churn;
+    private final float[] score = new float[W * H];
+    private final boolean[] previousOn = new boolean[W * H];
+    private final float[] smoothCenter = new float[H];
+    private final boolean[] smoothValid = new boolean[H];
+
+    /** Turns on frame smoothing, left-lane lean with route intent and perspective chevrons. */
+    void setEnhanced(boolean on) {
+        enhanced = on;
+        hasHistory = false;
+        Arrays.fill(smoothValid, false);
+    }
+
+    /** Camera pitch in degrees, positive when the camera looks above the horizon. */
+    void setPitch(float degrees) {
+        if (!Float.isNaN(degrees)) pitchDeg += .15f * (Math.max(-40f, Math.min(40f, degrees)) - pitchDeg);
+    }
+
+    /** Share of the road grid cells (lower two thirds) that changed on the last model update. */
+    float churn() {
+        return churn;
+    }
+
+    private void settle() {
+        int changed = 0, total = 0;
+        for (int y = H / 3; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int i = y * W + x;
+                boolean raw = candidate[i], on = raw;
+                if (enhanced) {
+                    float s = hasHistory ? .5f * score[i] + .5f * (raw ? 1f : 0f) : (raw ? 1f : 0f);
+                    score[i] = s;
+                    on = hasHistory ? (previousOn[i] ? s >= .35f : s >= .65f) : raw;
+                }
+                if (hasHistory && on != previousOn[i]) changed++;
+                total++;
+                previousOn[i] = on;
+                candidate[i] = on;
+            }
+        }
+        churn = hasHistory ? changed / (float) total : 0f;
+        hasHistory = true;
+    }
+
+    /** Where the corridor sits across the road, as a share of road width from the left edge (left-hand traffic). */
+    private float laneFraction() {
+        float base = .40f;
+        if (!navActive) return base;
+        if (turnKind == -1 && turnMeters < 80f) {
+            float t = Math.max(0f, Math.min(1f, (80f - turnMeters) / 60f));
+            return base + (.28f - base) * t;
+        }
+        if ((turnKind == 1 || turnKind == 2) && turnMeters < 60f) {
+            float t = Math.max(0f, Math.min(1f, (60f - turnMeters) / 40f));
+            return base + (.5f - base) * t;
+        }
+        return base;
+    }
+
+    private float rowAtDistance(float meters) {
+        float yHorizon = H * (.5f + pitchDeg / VFOV_DEG);
+        return yHorizon + (float) Math.toDegrees(Math.atan2(CAMERA_HEIGHT_M, meters)) / VFOV_DEG * H;
+    }
+
+    private void drawGroundChevrons(Canvas canvas, float sx, float sy, float phase, float bend) {
+        for (int k = 0; k < 9; k++) {
+            float d = 2.5f + (k + phase) * 3f;
+            if (d > 28f) break;
+            float yNear = rowAtDistance(d), yFar = rowAtDistance(d + 1.4f), yNearEdge = rowAtDistance(d - .5f);
+            int rowNear = Math.max(H / 3, Math.min(H - 1, Math.round(yNear)));
+            int rowFar = Math.max(H / 3, Math.min(H - 1, Math.round(yFar)));
+            if (rowNear <= rowFar || corridorRight[rowNear] < corridorLeft[rowNear] || corridorRight[rowFar] < corridorLeft[rowFar]) continue;
+            float shift = bend * Math.min(1f, d / 25f) * .38f;
+            float widthNear = (corridorRight[rowNear] - corridorLeft[rowNear] + 1) * .55f;
+            float widthFar = (corridorRight[rowFar] - corridorLeft[rowFar] + 1) * .55f;
+            float cNear = (corridorLeft[rowNear] + corridorRight[rowNear] + 1) * .5f + shift * (corridorRight[rowNear] - corridorLeft[rowNear]);
+            float cFar = (corridorLeft[rowFar] + corridorRight[rowFar] + 1) * .5f + shift * (corridorRight[rowFar] - corridorLeft[rowFar]);
+            chevron.reset();
+            chevron.moveTo((cNear - widthNear / 2) * sx, yNear * sy);
+            chevron.lineTo(cFar * sx, yFar * sy);
+            chevron.lineTo((cNear + widthNear / 2) * sx, yNear * sy);
+            chevron.lineTo((cNear + widthNear / 2) * sx, yNearEdge * sy);
+            chevron.lineTo(cFar * sx, (yFar + (yNearEdge - yNear)) * sy);
+            chevron.lineTo((cNear - widthNear / 2) * sx, yNearEdge * sy);
+            chevron.close();
+            int alpha = Math.round(224 * (1f - .6f * d / 28f));
+            paint.setColor((navActive ? 0x0064AF4C : 0x00F1F1F1) | (alpha << 24));
+            canvas.drawPath(chevron, paint);
+        }
+    }
 
     void setGuidance(boolean active, float relative, float heading, int turn, double meters, String text,
             float speedKmh, boolean offRoute, float[] route) {
@@ -183,6 +276,8 @@ final class RoadOverlayView extends View {
         confidence = 0;
         roadVisible = false;
         confidentFrames = uncertainFrames = 0;
+        hasHistory = false;
+        Arrays.fill(smoothValid, false);
         invalidate();
     }
 
@@ -199,6 +294,7 @@ final class RoadOverlayView extends View {
                 candidate[y * W + x] = mask[sourceY * maskWidth + sourceX] != 0;
             }
         }
+        settle();
         connectAndMeasure();
     }
 
@@ -307,9 +403,17 @@ final class RoadOverlayView extends View {
                 continue;
             }
             badRows = 0;
-            float detectedCenter = (left[y] + right[y]) * .5f;
-            float center = Math.max(left[y], Math.min(right[y],
-                    detectedCenter * .75f + (W - 1) * .5f * .25f));
+            float center;
+            if (enhanced) {
+                center = left[y] + laneFraction() * (right[y] - left[y]);
+                if (smoothValid[y]) center = smoothCenter[y] + .35f * (center - smoothCenter[y]);
+                smoothCenter[y] = center;
+                smoothValid[y] = true;
+                center = Math.max(left[y], Math.min(right[y], center));
+            } else {
+                float detectedCenter = (left[y] + right[y]) * .5f;
+                center = Math.max(left[y], Math.min(right[y], detectedCenter * .75f + (W - 1) * .5f * .25f));
+            }
             int halfWidth = Math.max(3, Math.round((right[y] - left[y] + 1) * .28f));
             corridorLeft[y] = Math.max(left[y], Math.round(center) - halfWidth);
             corridorRight[y] = Math.min(right[y], Math.round(center) + halfWidth);
@@ -359,6 +463,12 @@ final class RoadOverlayView extends View {
 
         float phase = ((SystemClock.elapsedRealtime() % 1200) / 1200f);
         float bend = bend();
+        if (enhanced) {
+            drawGroundChevrons(canvas, sx, sy, phase, bend);
+            canvas.restore();
+            if (!corridor.isEmpty()) postInvalidateDelayed(33);
+            return;
+        }
         for (int i = 0; i < 5; i++) {
             int y = Math.min(H - 6, Math.max(H / 3, H - 13 - Math.round((i + phase) * 10)));
             if (corridorRight[y] < corridorLeft[y]) continue;

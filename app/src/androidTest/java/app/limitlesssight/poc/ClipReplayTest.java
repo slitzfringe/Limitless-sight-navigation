@@ -39,7 +39,7 @@ public class ClipReplayTest {
         File[] frames = clipDir.listFiles((dir, name) -> name.startsWith("frame_") && name.endsWith(".jpg"));
         Assume.assumeNotNull((Object) frames);
         Arrays.sort(frames);
-        File out = new File(context.getExternalFilesDir("replay"), clip);
+        File out = new File(context.getExternalFilesDir("replay"), clip + ("1".equals(InstrumentationRegistry.getArguments().getString("enhanced", "0")) ? "_enh" : "_raw"));
         assertTrue(out.mkdirs() || out.isDirectory());
 
         final AtomicReference<byte[]> latest = new AtomicReference<>();
@@ -53,7 +53,9 @@ public class ClipReplayTest {
                 gate.get().countDown();
             }
         });
+        boolean enhanced = "1".equals(InstrumentationRegistry.getArguments().getString("enhanced", "0"));
         RoadOverlayView overlay = new RoadOverlayView(context);
+        overlay.setEnhanced(enhanced);
         overlay.layout(0, 0, 640, 320);
 
         List<String> rows = new ArrayList<>();
@@ -81,7 +83,7 @@ public class ClipReplayTest {
                 if (previous != null && previous[k] != mask[k]) changed++;
             }
             float fraction = road / (float) mask.length;
-            float churn = previous == null ? 0 : changed / (float) mask.length;
+            float churn = overlay.churn(); // grid churn after smoothing, comparable between modes
             boolean now = overlay.roadVisible();
             if (now) visible++;
             if (now != lastVisible && processed > 0) transitions++;
@@ -106,7 +108,7 @@ public class ClipReplayTest {
         float p95 = sorted.isEmpty() ? 0 : sorted.get(Math.min(sorted.size() - 1, (int) (sorted.size() * 0.95f)));
         float median = sorted.isEmpty() ? 0 : sorted.get(sorted.size() / 2);
         try (PrintWriter summary = new PrintWriter(new File(out, "summary.txt"), "UTF-8")) {
-            summary.println(String.format(Locale.US, "clip=%s backend=%s frames=%d replay_fps=%.1f", clip, "auto", processed, processed / seconds));
+            summary.println(String.format(Locale.US, "clip=%s enhanced=%b frames=%d replay_fps=%.1f", clip, enhanced, processed, processed / seconds));
             summary.println(String.format(Locale.US, "road_visible=%.1f%% mean_road_fraction=%.3f", 100.0 * visible / processed, fractionSum / processed));
             summary.println(String.format(Locale.US, "churn_median=%.4f churn_p95=%.4f visible_transitions=%d longest_hidden_run=%d",
                     median, p95, transitions, longestHidden));

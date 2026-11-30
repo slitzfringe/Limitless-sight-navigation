@@ -50,7 +50,7 @@ final class NavEngine {
     };
 
     private Location location;
-    private long lastGpsMs;
+    private long lastGpsMs, lastFixTime;
     private double[] lat = new double[0], lon = new double[0], cumulative = new double[0];
     private final List<Step> steps = new ArrayList<>();
     private volatile double destLat, destLon;
@@ -222,6 +222,7 @@ final class NavEngine {
                 steps.clear();
                 steps.addAll(built);
                 nearest = 0;
+                lastFixTime = 0;
                 along = 0;
                 active = true;
                 arrived = false;
@@ -249,13 +250,26 @@ final class NavEngine {
 
     private void progress() {
         int from = Math.max(0, nearest - 3), to = Math.min(lat.length - 2, nearest + 40);
-        if (offRoute > OFF_ROUTE_M) {
+        boolean wide = offRoute > OFF_ROUTE_M;
+        if (wide) {
             from = 0;
             to = lat.length - 2;
         }
-        RouteMath.Projection fix = RouteMath.project(lat, lon, cumulative, location.getLatitude(), location.getLongitude(), from, to);
+        long fixTime = location.getTime();
+        double seconds = lastFixTime == 0 ? 1 : Math.max(0.5, (fixTime - lastFixTime) / 1000.0);
+        lastFixTime = fixTime;
+        float speed = location.hasSpeed() ? location.getSpeed() : 0f;
+        float course = location.hasBearing() ? location.getBearing() : Float.NaN;
+        RouteMath.Projection fix = RouteMath.projectDirected(lat, lon, cumulative, location.getLatitude(), location.getLongitude(),
+                from, to, course, speed);
+        double target = wide ? fix.along : RouteMath.limitAdvance(along, fix.along, seconds, speed);
         nearest = fix.segment;
-        along = Math.max(along, fix.along);
+        if (target < fix.along) {
+            // A jumpy fix: advance only as far as walking or driving allows.
+            nearest = Math.max(0, Math.min(lat.length - 2, nearest));
+            while (nearest > 0 && cumulative[nearest] > target) nearest--;
+        }
+        along = Math.max(along, target);
         offRoute = fix.meters;
         double remaining = cumulative[cumulative.length - 1] - along;
         if (remaining < 8) {
