@@ -42,6 +42,9 @@ public class RoadOverlayTest {
         byte[] mask = new byte[W * H];
         for (int y = 30; y < H; y++) Arrays.fill(mask, y * W + 20, y * W + 140, (byte) 1);
         view.setGuidance(true, 20f, 0f, -1, 30.0, "Turn left in 30 m", 4f, false, new float[0]);
+        // Reference frame without a road: only the HUD is drawn, so it can be excluded from the checks.
+        Bitmap hud = Bitmap.createBitmap(W * SCALE, H * SCALE, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(hud));
         for (int i = 0; i < 4; i++) view.updateModel(mask, W, H);
         assertTrue(view.roadVisible());
         Bitmap frame = Bitmap.createBitmap(W * SCALE, H * SCALE, Bitmap.Config.ARGB_8888);
@@ -49,18 +52,17 @@ public class RoadOverlayTest {
         int painted = 0;
         for (int py = 30 * SCALE; py < H * SCALE; py++) {
             for (int px = 0; px < W * SCALE; px++) {
-                if (mask[(py / SCALE) * W + px / SCALE] == 0 && frame.getPixel(px, py) != 0) fail("Paint outside mask at " + px + "," + py);
-                if (frame.getPixel(px, py) != 0) painted++;
+                // Skip anything the HUD draws without a road (pill, chips); everything else must lie inside the mask.
+                if (hud.getPixel(px, py) != 0 || frame.getPixel(px, py) == 0) continue;
+                painted++;
+                if (mask[(py / SCALE) * W + px / SCALE] == 0) fail("Paint outside mask at " + px + "," + py);
             }
         }
         assertTrue(painted > 0);
-        // With a left turn ahead the corridor sits in the left half of a 20..140 road, well left of centre 80.
-        int leftSide = 0, rightSide = 0;
-        for (int px = 20 * SCALE; px < 140 * SCALE; px++) {
-            int alpha = Color.alpha(frame.getPixel(px, 80 * SCALE));
-            if (alpha > 0x40) { if (px < 80 * SCALE) leftSide++; else rightSide++; }
-        }
-        assertTrue("Corridor should lean left", leftSide > rightSide);
+        // With a left turn 30 m ahead the corridor leans to the left half of the 20..140 road (centre 80).
+        int[] span = view.corridorSpan(80);
+        assertNotNull(span);
+        assertTrue("Corridor should lean left: " + span[0] + ".." + span[1], (span[0] + span[1]) / 2 < 70);
     }
 
     @Test public void smoothingIgnoresOneFrameFlickerButFollowsRealChange() {

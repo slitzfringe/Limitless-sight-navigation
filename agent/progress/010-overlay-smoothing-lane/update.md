@@ -16,3 +16,9 @@ Date: 2026-11-30. Code complete; **not yet run on the phone** (it was unplugged)
 2. Replay the long clip with `-e enhanced 0` and `-e enhanced 1` and compare churn_median / churn_p95 and visible transitions.
 3. Look at the live overlay while pointing at a road: chevrons should sit on the ground and shrink with distance; check the horizon sits right when the phone tilts (flip the sign of the pitch in `MainActivity.pushGuidance` if the chevrons move the wrong way).
 4. Outdoor walk with navigation on to check the lean before a turn and progress at a junction.
+
+## Device results (2026-11-30, Xiaomi 14 Civi)
+- `RoadOverlayTest`: 4/4 pass on the phone. Two test bugs fixed on the way (the HUD pill and "road uncertain" chip were counted as paint; lane lean is now checked through `corridorSpan`).
+- Replay of the long walk (755 frames, every 2nd clip frame): grid churn median 12.6% -> 4.2%, p95 37.0% -> 16.2% with smoothing; road visible 99.9% and visible transitions 1 in both. Note the replayed frames are 1 s apart, so the live loop at about 15 FPS will show smaller raw churn and a smaller gain.
+- Visual check: overlay drawn on six real frames (`-e enhanced 1`, saved as `look_*.jpg`). Chevrons sit on the road surface, shrink with distance and lean left; they were thin, so length/thickness were increased (1.8 m x 0.9 m) and the instruction pill was made smaller (38 dp high, 13 sp text) because it covered a lot of road.
+- Not verified: the pitch sign (tilt the phone up/down while pointing at a road and watch the chevrons), progress on a real route, and the lean before a real turn.

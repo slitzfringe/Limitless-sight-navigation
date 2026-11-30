@@ -56,6 +56,11 @@ final class RoadOverlayView extends View {
         if (!Float.isNaN(degrees)) pitchDeg += .15f * (Math.max(-40f, Math.min(40f, degrees)) - pitchDeg);
     }
 
+    /** Corridor extent on a grid row as {left, right}, or null when the row has none (used by tests). */
+    int[] corridorSpan(int row) {
+        return corridorRight[row] < corridorLeft[row] ? null : new int[]{corridorLeft[row], corridorRight[row]};
+    }
+
     /** Share of the road grid cells (lower two thirds) that changed on the last model update. */
     float churn() {
         return churn;
@@ -104,9 +109,9 @@ final class RoadOverlayView extends View {
 
     private void drawGroundChevrons(Canvas canvas, float sx, float sy, float phase, float bend) {
         for (int k = 0; k < 9; k++) {
-            float d = 2.5f + (k + phase) * 3f;
+            float d = 2f + (k + phase) * 3f;
             if (d > 28f) break;
-            float yNear = rowAtDistance(d), yFar = rowAtDistance(d + 1.4f), yNearEdge = rowAtDistance(d - .5f);
+            float yNear = rowAtDistance(d), yFar = rowAtDistance(d + 1.8f), yNearEdge = rowAtDistance(d - .9f);
             int rowNear = Math.max(H / 3, Math.min(H - 1, Math.round(yNear)));
             int rowFar = Math.max(H / 3, Math.min(H - 1, Math.round(yFar)));
             if (rowNear <= rowFar || corridorRight[rowNear] < corridorLeft[rowNear] || corridorRight[rowFar] < corridorLeft[rowFar]) continue;
@@ -180,11 +185,11 @@ final class RoadOverlayView extends View {
                 0xC0111111, 0xFFFFFFFF, 0, 13);
 
         if (navActive) {
-            float cx = getWidth() / 2f, top = margin + 34 * d;
+            float cx = getWidth() / 2f, top = margin + 30 * d;
             String line = offRouteNow ? "Off route \u00b7 rerouting" : instruction;
-            paint.setTextSize(14 * d);
+            paint.setTextSize(13 * d);
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            float width = paint.measureText(line) + 56 * d + 18 * d, height = 44 * d;
+            float width = paint.measureText(line) + 50 * d + 14 * d, height = 38 * d;
             box.set(cx - width / 2, top, cx + width / 2, top + height);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xD01B1B1B);

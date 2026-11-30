@@ -119,6 +119,9 @@ public class ClipReplayTest {
         worst.sort((a, b) -> Float.compare(churns.get(churnOrder.indexOf(b)), churns.get(churnOrder.indexOf(a))));
         saveOverlays(context, frames, out, worst.subList(0, Math.min(8, worst.size())), "churn");
         saveOverlays(context, frames, out, hiddenFrames.subList(0, Math.min(8, hiddenFrames.size())), "hidden");
+        List<Integer> look = new ArrayList<>();
+        for (int i = 1; i <= 8; i++) look.add(frames.length * i / 9);
+        saveOverlays(context, frames, out, look, "look");
     }
 
     private void saveOverlays(android.content.Context context, File[] frames, File out, List<Integer> indexes, String tag)
@@ -143,6 +146,22 @@ public class ClipReplayTest {
             byte[] mask = latest.get();
             Bitmap composite = frame.copy(Bitmap.Config.ARGB_8888, true);
             Canvas canvas = new Canvas(composite);
+            if (tag.equals("look")) {
+                // The real overlay as the app draws it (smoothing, lane lean, ground chevrons), with a left turn 40 m ahead.
+                RoadOverlayView look = new RoadOverlayView(context);
+                look.setEnhanced(true);
+                look.setGuidance(true, 15f, 0f, -1, 40.0, "Turn left in 40 m", 4f, false, new float[0]);
+                look.layout(0, 0, W, H);
+                look.updateModel(mask, 256, 128);
+                look.updateModel(mask, 256, 128);
+                look.draw(canvas);
+                try (FileOutputStream stream = new FileOutputStream(new File(out, tag + "_" + frames[index].getName()))) {
+                    composite.compress(Bitmap.CompressFormat.JPEG, 88, stream);
+                }
+                frame.recycle();
+                composite.recycle();
+                continue;
+            }
             android.graphics.Paint paint = new android.graphics.Paint();
             paint.setColor(Color.argb(110, 80, 160, 255));
             float sx = W / 256f, sy = H / 128f;
