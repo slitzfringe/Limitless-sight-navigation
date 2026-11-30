@@ -34,12 +34,11 @@ import java.util.Map;
 
 public final class MainActivity extends Activity implements SensorEventListener, TextureView.SurfaceTextureListener {
     private static final int CAMERA_REQUEST = 7, LOCATION_REQUEST = 8;
-    private static final long SAMPLE_MS = 4000;
-    private static final int SAMPLE_W = 160, SAMPLE_H = 90;
     private static final int MODEL_SAMPLE_W = 1024, MODEL_SAMPLE_H = 512;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Map<String, Result> results = new LinkedHashMap<>();
-    private final int[] pixels = new int[SAMPLE_W * SAMPLE_H];
+    private final Map<String, LensResult> results = new LinkedHashMap<>();
+    private final LensCheck check = new LensCheck();
+    private final int[] pixels = new int[LensCheck.SAMPLE_W * LensCheck.SAMPLE_H];
     private final List<CameraPreview.Lens> lenses = new ArrayList<>();
     private Diagnostics diagnostics;
     private SensorManager sensors;
@@ -72,12 +71,13 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private final Rect cropSource = new Rect(), cropTarget = new Rect();
     private int overlayW, overlayH;
     private boolean resumed, previewReady, demo, discoveryDone, liveVision, lastRoadVisible;
-    private int selected, frames;
+    private int selected;
     private float roll = Float.NaN, pitch = Float.NaN;
-    private long started, lastSample, lastVision, lastModelLog, firstFrame, lastFrame;
-    private long lastCaptureMs, statStart, statFrames, statCapture, statPrep, statInfer, statPost, statUpdate;
-    private int snapshots, poseSamples;
-    private double meanSharpness, meanBrightness, maxRoll, pitchSum;
+    private long lastVision, lastModelLog;
+    private long lastCaptureMs;
+    private final LiveStats stats = new LiveStats();
+    private final ViewCalibration calibration = new ViewCalibration();
+    private DisplayControls display;
     private final Runnable finish = this::finishCheck;
     private final Runnable previewTimeout = () -> {
         camera.stop();
@@ -174,7 +174,8 @@ public final class MainActivity extends Activity implements SensorEventListener,
         LinearLayout.LayoutParams hostParams = new LinearLayout.LayoutParams(-1, dp(160));
         hostParams.topMargin = dp(6);
         column.addView(pageHost, hostParams);
-        LinearLayout setupPage = page(pageHost), livePage = page(pageHost), navPage = page(pageHost), simPage = page(pageHost);
+        LinearLayout setupPage = page(pageHost), livePage = page(pageHost), navPage = page(pageHost), simPage = page(pageHost),
+                hudPage = page(pageHost);
         // Floating capsule tab bar (Astryx TabBar pattern).
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -183,8 +184,8 @@ public final class MainActivity extends Activity implements SensorEventListener,
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(52));
         barParams.topMargin = dp(8);
         column.addView(tabBar, barParams);
-        LinearLayout[] pages = {setupPage, livePage, navPage, simPage};
-        String[] titles = {"Setup", "Live", "Navigate", "Simulate"};
+        LinearLayout[] pages = {setupPage, livePage, navPage, simPage, hudPage};
+        String[] titles = {"Setup", "Live", "Navigate", "Simulate", "HUD"};
         Button[] tabs = new Button[pages.length];
         for (int i = 0; i < pages.length; i++) {
             final int index = i;
@@ -246,6 +247,10 @@ public final class MainActivity extends Activity implements SensorEventListener,
         screen.addView(texture, new FrameLayout.LayoutParams(-1, -1));
         roadOverlay = new RoadOverlayView(this);
         roadOverlay.setEnhanced(true);
+        HudController hud = new HudController(this, calibration, roadOverlay, texture, status, diagnostics, () -> liveVision);
+        display = new DisplayControls(this, calibration, hud);
+        hud.attach(display);
+        hudPage.addView(display.view(), new LinearLayout.LayoutParams(-1, -1));
         roadOverlay.setVisibility(View.GONE);
         screen.addView(roadOverlay, new FrameLayout.LayoutParams(-1, -1));
         replay = new ReplayView(this);
@@ -320,40 +325,8 @@ public final class MainActivity extends Activity implements SensorEventListener,
                 return;
             }
             discoveryDone = true;
-            ArrayAdapter<String> options = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item) {
-                @Override public View getView(int position, View convert, android.view.ViewGroup parent) {
-                    return themed(super.getView(position, convert, parent));
-                }
-                @Override public View getDropDownView(int position, View convert, android.view.ViewGroup parent) {
-                    return themed(super.getDropDownView(position, convert, parent));
-                }
-                private View themed(View row) {
-                    TextView label = (TextView) row;
-                    label.setTextColor(Ui.TEXT);
-                    label.setTextSize(14);
-                    label.setPadding(dp(12), dp(10), dp(12), dp(10));
-                    return row;
-                }
-            };
-            options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-            for (int i = 0; i < lenses.size(); i++) {
-                CameraPreview.Lens lens = lenses.get(i);
-                String type = lens.zoomRatio < 0.99f ? String.format(Locale.US, "%.1f× ultra-wide", lens.zoomRatio)
-                        : Double.isFinite(lens.fov) && lens.fov >= 90 ? "ultra-wide"
-                        : Double.isFinite(lens.fov) && lens.fov >= 60 ? "main"
-                        : "telephoto";
-                options.add("Camera " + (i + 1) + " • " + type
-                        + (lens.physicalId == null ? " · logical" : " · physical")
-                        + (Double.isFinite(lens.fov) ? String.format(Locale.US, " · ~%.0f°", lens.fov) : ""));
-            }
-            double widestPhysicalFov = Double.NEGATIVE_INFINITY;
-            for (int i = 0; i < lenses.size(); i++) {
-                CameraPreview.Lens lens = lenses.get(i);
-                if (lens.physicalId != null && Double.isFinite(lens.fov) && lens.fov > widestPhysicalFov) {
-                    widestPhysicalFov = lens.fov;
-                    selected = i;
-                }
-            }
+            ArrayAdapter<String> options = LensOptions.adapter(this, lenses);
+            selected = LensOptions.widestPhysical(lenses);
             selector.setAdapter(options);
             selector.setSelection(selected, false);
             selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -408,33 +381,20 @@ public final class MainActivity extends Activity implements SensorEventListener,
     private void toggleLiveVision() {
         if (!liveVision && segmenter == null) {
             try {
-                    segmenter = new FfnetRoadSegmenter(this, MODEL_SAMPLE_W, MODEL_SAMPLE_H,
-                            getIntent().getIntExtra("threads", 4), getIntent().hasExtra("backend") ? getIntent().getStringExtra("backend") : "auto",
+                segmenter = new FfnetRoadSegmenter(this, MODEL_SAMPLE_W, MODEL_SAMPLE_H,
+                        getIntent().getIntExtra("threads", 4), getIntent().hasExtra("backend") ? getIntent().getStringExtra("backend") : "auto",
                         new FfnetRoadSegmenter.Listener() {
-                            @Override public void result(byte[] roadMask, int width, int height,                             long latencyMs,
-                                                                              long prepMs, long inferMs, long postMs) {
+                            @Override public void result(byte[] roadMask, int width, int height, long latencyMs,
+                                    long prepMs, long inferMs, long postMs) {
                                 if (!liveVision) return;
-                                                            long renderStart = System.nanoTime();
+                                long renderStart = System.nanoTime();
                                 roadOverlay.updateModel(roadMask, width, height);
                                 long now = SystemClock.elapsedRealtime();
-                                                            statFrames++;
-                                                            statCapture += lastCaptureMs;
-                                                            statPrep += prepMs;
-                                                            statInfer += inferMs;
-                                                            statPost += postMs;
-                                                            statUpdate += (System.nanoTime() - renderStart) / 1_000_000;
-                                                            if (statStart == 0) statStart = now;
-                                                            if (roadOverlay.roadVisible() != lastRoadVisible || now - lastModelLog >= 5000) {
+                                stats.add(now, lastCaptureMs, prepMs, inferMs, postMs, (System.nanoTime() - renderStart) / 1_000_000);
+                                if (roadOverlay.roadVisible() != lastRoadVisible || now - lastModelLog >= 5000) {
                                     lastRoadVisible = roadOverlay.roadVisible();
                                     lastModelLog = now;
-                                                                double seconds = Math.max(0.001, (now - statStart) / 1000d);
-                                    diagnostics.event(String.format(Locale.US,
-                                                                        "ffnet_result fps=%.2f avg_ms capture=%d prep=%d infer=%d post=%d update=%d road_visible=%s confidence=%.2f",
-                                                                        statFrames / seconds, statCapture / statFrames, statPrep / statFrames,
-                                                                        statInfer / statFrames, statPost / statFrames, statUpdate / statFrames,
-                                                                        lastRoadVisible, roadOverlay.confidence()));
-                                                                statFrames = statCapture = statPrep = statInfer = statPost = statUpdate = 0;
-                                                                statStart = now;
+                                    diagnostics.event(stats.flush(now, lastRoadVisible, roadOverlay.confidence()));
                                 }
                             }
                             @Override public void failed(String reason) {
@@ -478,14 +438,11 @@ public final class MainActivity extends Activity implements SensorEventListener,
             if (lenses.isEmpty()) discoveryDone = false;
             openIfPossible();
         } else {
-            if (sample == null) sample = Bitmap.createBitmap(SAMPLE_W, SAMPLE_H, Bitmap.Config.ARGB_8888);
-            started = SystemClock.elapsedRealtime();
-            frames = snapshots = poseSamples = 0;
-            lastSample = firstFrame = lastFrame = 0;
-            meanSharpness = meanBrightness = maxRoll = pitchSum = 0;
+            if (sample == null) sample = Bitmap.createBitmap(LensCheck.SAMPLE_W, LensCheck.SAMPLE_H, Bitmap.Config.ARGB_8888);
+            check.begin(SystemClock.elapsedRealtime());
             status.setText("Measuring… keep the phone still and point at a detailed scene.");
             diagnostics.event("lens_check_start lens=" + lenses.get(selected).key());
-            main.postDelayed(finish, SAMPLE_MS);
+            main.postDelayed(finish, LensCheck.DURATION_MS);
             updateControls();
         }
     }
@@ -561,32 +518,11 @@ public final class MainActivity extends Activity implements SensorEventListener,
                 }
             }
         }
-        if (started == 0) return;
-        if (frames++ == 0) firstFrame = now;
-        lastFrame = now;
-        if (now - lastSample < 250) return;
-        lastSample = now;
+        check.frame(now);
+        if (!check.sampleDue(now)) return;
         if (texture.getBitmap(sample) == null) return;
-        sample.getPixels(pixels, 0, SAMPLE_W, 0, 0, SAMPLE_W, SAMPLE_H);
-        double brightness = 0, edge = 0;
-        int count = 0;
-        // Use the center patch so preview letterboxing does not inflate edge measurements.
-        for (int y = SAMPLE_H / 4; y < SAMPLE_H * 3 / 4; y++) {
-            for (int x = SAMPLE_W / 4; x < SAMPLE_W * 3 / 4; x++) {
-                int p = y * SAMPLE_W + x;
-                int light = luma(pixels[p]);
-                brightness += light;
-                edge += Math.abs(light - luma(pixels[p + 1])) + Math.abs(light - luma(pixels[p + SAMPLE_W]));
-                count++;
-            }
-        }
-        meanBrightness += brightness / count;
-        meanSharpness += edge / (2 * count);
-        snapshots++;
-    }
-
-    private static int luma(int p) {
-        return (77 * Color.red(p) + 150 * Color.green(p) + 29 * Color.blue(p)) >> 8;
+        sample.getPixels(pixels, 0, LensCheck.SAMPLE_W, 0, 0, LensCheck.SAMPLE_W, LensCheck.SAMPLE_H);
+        check.addImage(pixels);
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
@@ -602,35 +538,26 @@ public final class MainActivity extends Activity implements SensorEventListener,
         float x = event.values[0], y = event.values[1], z = event.values[2];
         roll = (float) Math.toDegrees(Math.atan2(Math.abs(y), Math.abs(x)));
         pitch = (float) Math.toDegrees(Math.atan2(z, Math.hypot(x, y)));
-        if (started != 0 && Math.hypot(x, y) >= 3) {
-            poseSamples++;
-            maxRoll = Math.max(maxRoll, roll);
-            pitchSum += pitch;
-        }
+        check.pose(roll, pitch, Math.hypot(x, y) >= 3);
     }
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     private void finishCheck() {
-        long elapsed = SystemClock.elapsedRealtime() - started;
-        started = 0;
+        long elapsed = check.elapsed(SystemClock.elapsedRealtime());
+        String counts = check.counts();
         CameraPreview.Lens lens = lenses.get(selected);
-        boolean valid = snapshots >= 4 && poseSamples >= 5 && frames >= 2 &&
-                firstFrame <= lastFrame && lastFrame - firstFrame >= SAMPLE_MS - 500 &&
-                getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        if (!valid) {
+        LensResult result = check.finish(
+                getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+        if (result == null) {
             results.remove(lens.key());
             status.setText("Incomplete measurement. Keep the rear preview running and hold the phone upright in landscape.");
-            diagnostics.event("lens_check_incomplete lens=" + lens.key() + " frames=" + frames
-                    + " samples=" + snapshots + " pose_samples=" + poseSamples + " elapsed_ms=" + elapsed);
+            diagnostics.event("lens_check_incomplete lens=" + lens.key() + " " + counts + " elapsed_ms=" + elapsed);
         } else {
-            Result result = new Result((frames - 1) * 1000d / (lastFrame - firstFrame),
-                    meanSharpness / snapshots, meanBrightness / snapshots, maxRoll, pitchSum / poseSamples);
             results.put(lens.key(), result);
             status.setText(result.eligible() ? "Lens check recorded. Test another camera to compare."
                     : "Lens check recorded with warnings. Level the phone, improve the light or try another lens.");
             diagnostics.event("lens_check_complete lens=" + lens.key() + " " + result.metrics()
-                    + " frames=" + frames + " samples=" + snapshots + " pose_samples=" + poseSamples
-                    + " elapsed_ms=" + elapsed + " eligible=" + result.eligible());
+                    + " " + counts + " elapsed_ms=" + elapsed + " eligible=" + result.eligible());
         }
         showResults();
         updateControls();
@@ -638,19 +565,16 @@ public final class MainActivity extends Activity implements SensorEventListener,
 
     private void cancelCheck(String reason) {
         main.removeCallbacks(finish);
-        if (started != 0) {
-            started = 0;
-            diagnostics.event("lens_check_cancelled reason=" + reason);
-        }
+        if (check.cancel()) diagnostics.event("lens_check_cancelled reason=" + reason);
     }
 
     private void showResults() {
         if (demo || lenses.isEmpty()) return;
         StringBuilder text = new StringBuilder();
-        Result best = null;
+        LensResult best = null;
         int bestIndex = -1;
         for (int i = 0; i < lenses.size(); i++) {
-            Result result = results.get(lenses.get(i).key());
+            LensResult result = results.get(lenses.get(i).key());
             if (result == null) continue;
             text.append(String.format(Locale.US, "Camera %d: %.1f FPS · detail %.1f%n"
                     + "Light %.0f/255 · roll %.1f° · tilt %+.1f°%n",
@@ -777,17 +701,17 @@ public final class MainActivity extends Activity implements SensorEventListener,
 
     private void updateControls() {
         record.setVisibility(demo ? View.GONE : View.VISIBLE);
-        record.setEnabled(previewReady && started == 0 && !lenses.isEmpty());
+        record.setEnabled(previewReady && !check.running() && !lenses.isEmpty());
         if (!recorder.active()) record.setText("Record clip");
         selector.setVisibility(demo || lenses.isEmpty() ? View.GONE : View.VISIBLE);
-        selector.setEnabled(started == 0);
+        selector.setEnabled(!check.running());
         measure.setVisibility(demo ? View.GONE : View.VISIBLE);
-        measure.setEnabled(resumed && started == 0);
+        measure.setEnabled(resumed && !check.running());
         measure.setText(!permitted() ? "Enable camera" : previewReady ? "Run 4-second lens check" : "Retry preview");
         rotate.setVisibility(demo ? View.GONE : View.VISIBLE);
-        rotate.setEnabled(previewReady && started == 0);
+        rotate.setEnabled(previewReady && !check.running());
         live.setVisibility(demo ? View.GONE : View.VISIBLE);
-        live.setEnabled(previewReady && started == 0);
+        live.setEnabled(previewReady && !check.running());
         Ui.style(live, liveVision ? Ui.Kind.DANGER : Ui.Kind.PRIMARY);
         Ui.style(record, recorder.active() ? Ui.Kind.DANGER : Ui.Kind.SECONDARY);
         Ui.style(measure, Ui.Kind.PRIMARY);
@@ -838,23 +762,5 @@ public final class MainActivity extends Activity implements SensorEventListener,
         params.bottomMargin = dp(4);
         parent.addView(button, params);
         return button;
-    }
-
-    private static final class Result {
-        final double fps, sharpness, brightness, roll, pitch;
-        Result(double fps, double sharpness, double brightness, double roll, double pitch) {
-            this.fps = fps;
-            this.sharpness = sharpness;
-            this.brightness = brightness;
-            this.roll = roll;
-            this.pitch = pitch;
-        }
-        boolean eligible() {
-            return fps >= 18 && brightness >= 28 && brightness <= 235 && roll <= 5 && Math.abs(pitch) <= 35;
-        }
-        String metrics() {
-            return String.format(Locale.US, "fps=%.1f detail=%.2f brightness=%.1f roll_deg=%.1f tilt_deg=%.1f",
-                    fps, sharpness, brightness, roll, pitch);
-        }
     }
 }

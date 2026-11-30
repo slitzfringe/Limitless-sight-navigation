@@ -65,6 +65,74 @@ public class RoadOverlayTest {
         assertTrue("Corridor should lean left: " + span[0] + ".." + span[1], (span[0] + span[1]) / 2 < 70);
     }
 
+    @Test public void forkFollowsTheBranchTheRoutePointsAt() {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.setEnhanced(true);
+        view.layout(0, 0, W * SCALE, H * SCALE);
+        byte[] mask = new byte[W * H];
+        for (int y = 30; y < H; y++) {
+            if (y >= 70) Arrays.fill(mask, y * W + 40, y * W + 121, (byte) 1);
+            else {
+                Arrays.fill(mask, y * W + 30, y * W + 61, (byte) 1);
+                Arrays.fill(mask, y * W + 100, y * W + 131, (byte) 1);
+            }
+        }
+        view.setGuidance(true, -30f, 0f, 0, 200.0, "Keep left", 4f, false, new float[0]);
+        for (int i = 0; i < 4; i++) view.updateModel(mask, W, H);
+        int[] left = view.corridorSpan(50);
+        assertNotNull("Corridor should continue into the left branch", left);
+        assertTrue("Left branch only: " + left[0] + ".." + left[1], left[1] <= 60);
+        view.setGuidance(true, 30f, 0f, 0, 200.0, "Keep right", 4f, false, new float[0]);
+        for (int i = 0; i < 12; i++) view.updateModel(mask, W, H);
+        int[] right = view.corridorSpan(50);
+        assertNotNull("Corridor should continue into the right branch", right);
+        assertTrue("Right branch only: " + right[0] + ".." + right[1], right[0] >= 100);
+        // Without a route the corridor still stops at the split rather than guessing a branch.
+        view.setGuidance(false, Float.NaN, Float.NaN, 0, 0.0, "", 0f, false, new float[0]);
+        for (int i = 0; i < 12; i++) view.updateModel(mask, W, H);
+        assertNull(view.corridorSpan(50));
+    }
+
+    @Test public void autoAlignMeasuresTheVanishingPointShift() {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.layout(0, 0, W * SCALE, H * SCALE);
+        byte[] mask = new byte[W * H];
+        for (int y = 40; y < H; y++) {
+            int l = Math.round(95 + (y - 30) * -1.0f), r = Math.round(95 + (y - 30) * 0.9f);
+            Arrays.fill(mask, y * W + l, y * W + r + 1, (byte) 1);
+        }
+        final float[] shift = {Float.NaN};
+        view.startAutoAlign((ok, value) -> shift[0] = ok ? value : Float.NaN);
+        for (int i = 0; i < 40; i++) view.updateModel(mask, W, H);
+        assertFalse("Auto-align should finish", Float.isNaN(shift[0]));
+        assertEquals((80f - 95f) / W, shift[0], 0.02f);
+    }
+
+    @Test public void hudModeHidesRoadTintAndKeepsGuidance() {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.setEnhanced(true);
+        view.layout(0, 0, W * SCALE, H * SCALE);
+        byte[] mask = new byte[W * H];
+        for (int y = 30; y < H; y++) Arrays.fill(mask, y * W + 20, y * W + 140, (byte) 1);
+        for (int i = 0; i < 4; i++) view.updateModel(mask, W, H);
+        Bitmap normal = Bitmap.createBitmap(W * SCALE, H * SCALE, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(normal));
+        view.setHud(true);
+        Bitmap hud = Bitmap.createBitmap(W * SCALE, H * SCALE, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(hud));
+        // Road area outside the corridor is tinted normally but must stay empty in HUD mode.
+        assertNotEquals(0, normal.getPixel(25 * SCALE, 70 * SCALE));
+        assertEquals(0, hud.getPixel(25 * SCALE, 70 * SCALE));
+        int painted = 0;
+        for (int py = 30 * SCALE; py < H * SCALE; py += 2) {
+            for (int px = 0; px < W * SCALE; px += 2) if (hud.getPixel(px, py) != 0) painted++;
+        }
+        assertTrue("Chevrons must still be drawn in HUD mode", painted > 0);
+    }
+
     @Test public void smoothingIgnoresOneFrameFlickerButFollowsRealChange() {
         RoadOverlayView view = new RoadOverlayView(
                 InstrumentationRegistry.getInstrumentation().getTargetContext());

@@ -60,14 +60,14 @@ public class ClipReplayTest {
 
         List<String> rows = new ArrayList<>();
         List<Integer> churnOrder = new ArrayList<>(), hiddenFrames = new ArrayList<>();
-        List<Float> churns = new ArrayList<>();
+        List<Float> churns = new ArrayList<>(), vps = new ArrayList<>();
         byte[] previous = null;
         int visible = 0, processed = 0, longestHidden = 0, hiddenRun = 0, transitions = 0;
         boolean lastVisible = false;
         double fractionSum = 0;
         long start = System.nanoTime();
         PrintWriter csv = new PrintWriter(new File(out, "metrics.csv"), "UTF-8");
-        csv.println("frame,road_fraction,churn,road_visible,confidence");
+        csv.println("frame,road_fraction,churn,road_visible,confidence,vanishing_x");
         for (int i = 0; i < frames.length; i += every) {
             Bitmap frame = BitmapFactory.decodeFile(frames[i].getPath());
             if (frame == null) continue;
@@ -94,7 +94,9 @@ public class ClipReplayTest {
             churnOrder.add(i);
             churns.add(churn);
             fractionSum += fraction;
-            csv.println(String.format(Locale.US, "%d,%.4f,%.4f,%d,%.3f", i + 1, fraction, churn, now ? 1 : 0, overlay.confidence()));
+            float vx = overlay.vanishingX();
+            if (!Float.isNaN(vx)) vps.add(vx);
+            csv.println(String.format(Locale.US, "%d,%.4f,%.4f,%d,%.3f,%.1f", i + 1, fraction, churn, now ? 1 : 0, overlay.confidence(), vx));
             previous = mask.clone();
             processed++;
             frame.recycle();
@@ -112,6 +114,13 @@ public class ClipReplayTest {
             summary.println(String.format(Locale.US, "road_visible=%.1f%% mean_road_fraction=%.3f", 100.0 * visible / processed, fractionSum / processed));
             summary.println(String.format(Locale.US, "churn_median=%.4f churn_p95=%.4f visible_transitions=%d longest_hidden_run=%d",
                     median, p95, transitions, longestHidden));
+            java.util.Collections.sort(vps);
+            if (vps.size() >= 5) {
+                summary.println(String.format(Locale.US, "vanishing_x frames=%d median=%.1f p10=%.1f p90=%.1f (grid centre is 80)",
+                        vps.size(), vps.get(vps.size() / 2), vps.get(vps.size() / 10), vps.get(vps.size() * 9 / 10)));
+            } else {
+                summary.println("vanishing_x frames=" + vps.size() + " (too few to judge)");
+            }
         }
 
         // Save overlays for the most unstable and for hidden frames so they can be inspected or labelled.

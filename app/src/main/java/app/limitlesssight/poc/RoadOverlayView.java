@@ -43,7 +43,62 @@ final class RoadOverlayView extends View {
     private final boolean[] previousOn = new boolean[W * H];
     private final float[] smoothCenter = new float[H];
     private final boolean[] smoothValid = new boolean[H];
+    // Branch choice at forks and see-through (HUD) display registration.
+    private static final int MAX_RUNS = 8, ALIGN_SAMPLES = 20, ALIGN_MAX_UPDATES = 150;
+    private final int[] runLo = new int[MAX_RUNS], runHi = new int[MAX_RUNS];
+    private final boolean[] rowSingle = new boolean[H];
+    private boolean hud, aligning;
+    private ViewCalibration calibration = new ViewCalibration();
+    private final float[] alignX = new float[ALIGN_SAMPLES];
+    private int alignCount, alignUpdates;
+    private AlignListener alignListener;
 
+    interface AlignListener {
+        void done(boolean ok, float shiftX);
+    }
+
+    /** Black-background mode for see-through displays: no road tint, no model chip, calibrated placement. */
+    void setHud(boolean on) {
+        hud = on;
+        invalidate();
+    }
+
+    void setCalibration(ViewCalibration value) {
+        calibration = value;
+        invalidate();
+    }
+
+    /** Measures where the road's vanishing point sits and reports the sideways shift that centres it. */
+    void startAutoAlign(AlignListener listener) {
+        alignListener = listener;
+        alignCount = alignUpdates = 0;
+        aligning = true;
+    }
+
+    void cancelAutoAlign() {
+        aligning = false;
+    }
+
+    /** Grid column of the road's vanishing point from the last model update, or NaN when the road edges do not converge. */
+    float vanishingX() {
+        float[] vp = ForkMath.vanishingPoint(left, right, rowSingle, H * 9 / 20, H - 8);
+        return vp == null ? Float.NaN : vp[0];
+    }
+
+    private void collectAlignSample() {
+        if (++alignUpdates > ALIGN_MAX_UPDATES) {
+            aligning = false;
+            alignListener.done(false, 0f);
+            return;
+        }
+        if (!roadVisible) return;
+        float[] vp = ForkMath.vanishingPoint(left, right, rowSingle, H * 9 / 20, H - 8);
+        if (vp == null) return;
+        alignX[alignCount++] = vp[0];
+        if (alignCount < ALIGN_SAMPLES) return;
+        aligning = false;
+        alignListener.done(true, (W / 2f - ForkMath.median(alignX, alignCount)) / W);
+    }
     /** Turns on frame smoothing, left-lane lean with route intent and perspective chevrons. */
     void setEnhanced(boolean on) {
         enhanced = on;
@@ -180,7 +235,7 @@ final class RoadOverlayView extends View {
         float d = getResources().getDisplayMetrics().density;
         float margin = 10 * d;
         paint.setShadowLayer(0, 0, 0, 0);
-        chip(canvas, modelDriven ? "FFNet \u00b7 NPU" : "Vision POC", margin, margin, 0, 0xC0111111, 0xFFE2E2E2, 0xFF6D9CFE, 11);
+        if (!hud) chip(canvas, modelDriven ? "FFNet \u00b7 NPU" : "Vision POC", margin, margin, 0, 0xC0111111, 0xFFE2E2E2, 0xFF6D9CFE, 11);
         chip(canvas, String.format(java.util.Locale.US, "%.0f km/h", speed), getWidth() - margin, margin, 2,
                 0xC0111111, 0xFFFFFFFF, 0, 13);
 
@@ -391,9 +446,14 @@ final class RoadOverlayView extends View {
                 while (x <= right[y] && connected[y * W + x]) x++;
                 road.addRect(start, y, x, y + 1, Path.Direction.CW);
                 // Gaps of a few cells are mask noise, not a median or fork.
-                if (start - lastEnd > MAX_NOISE_GAP) runs++;
+                if (start - lastEnd > MAX_NOISE_GAP) {
+                    runs++;
+                    if (runs <= MAX_RUNS) runLo[runs - 1] = start;
+                }
+                if (runs >= 1 && runs <= MAX_RUNS) runHi[runs - 1] = x - 1;
                 lastEnd = x;
             }
+            rowSingle[y] = runs == 1;
             corridorLeft[y] = W;
             corridorRight[y] = -1;
             if (!started) {
@@ -402,7 +462,18 @@ final class RoadOverlayView extends View {
                 started = true;
             }
             if (!continuous) continue;
-            if (runs != 1) {
+            int lo = left[y], hi = right[y];
+            boolean fork = false;
+            if (runs > 1 && enhanced && navActive && !Float.isNaN(relDeg)) {
+                // At a fork follow the branch the route points at, instead of stopping the corridor.
+                int pick = ForkMath.chooseRun(runLo, runHi, Math.min(runs, MAX_RUNS), ForkMath.targetColumn(relDeg, W));
+                if (pick >= 0) {
+                    lo = runLo[pick];
+                    hi = runHi[pick];
+                    fork = true;
+                }
+            }
+            if (runs != 1 && !fork) {
                 // Without route intent, do not choose a branch or resume beyond a sustained split.
                 if (++badRows > MAX_BAD_ROWS) continuous = false;
                 continue;
@@ -410,18 +481,18 @@ final class RoadOverlayView extends View {
             badRows = 0;
             float center;
             if (enhanced) {
-                center = left[y] + laneFraction() * (right[y] - left[y]);
+                center = lo + laneFraction() * (hi - lo);
                 if (smoothValid[y]) center = smoothCenter[y] + .35f * (center - smoothCenter[y]);
                 smoothCenter[y] = center;
                 smoothValid[y] = true;
-                center = Math.max(left[y], Math.min(right[y], center));
+                center = Math.max(lo, Math.min(hi, center));
             } else {
-                float detectedCenter = (left[y] + right[y]) * .5f;
-                center = Math.max(left[y], Math.min(right[y], detectedCenter * .75f + (W - 1) * .5f * .25f));
+                float detectedCenter = (lo + hi) * .5f;
+                center = Math.max(lo, Math.min(hi, detectedCenter * .75f + (W - 1) * .5f * .25f));
             }
-            int halfWidth = Math.max(3, Math.round((right[y] - left[y] + 1) * .28f));
-            corridorLeft[y] = Math.max(left[y], Math.round(center) - halfWidth);
-            corridorRight[y] = Math.min(right[y], Math.round(center) + halfWidth);
+            int halfWidth = Math.max(3, Math.round((hi - lo + 1) * .28f));
+            corridorLeft[y] = Math.max(lo, Math.round(center) - halfWidth);
+            corridorRight[y] = Math.min(hi, Math.round(center) + halfWidth);
             corridor.addRect(corridorLeft[y], y, corridorRight[y] + 1, y + 1, Path.Direction.CW);
         }
         // Keep guidance strictly inside detected road cells, including tolerated noise gaps.
@@ -439,6 +510,7 @@ final class RoadOverlayView extends View {
             confidentFrames = 0;
             if (uncertainFrames >= 3) roadVisible = false;
         }
+        if (aligning) collectAlignSample();
         invalidate();
     }
 
@@ -454,14 +526,18 @@ final class RoadOverlayView extends View {
         drawHud(canvas);
         if (!roadVisible) return;
 
+        int outer = canvas.save();
+        if (hud) calibration.apply(canvas, getWidth(), getHeight());
         float sx = getWidth() / (float) W, sy = getHeight() / (float) H;
         canvas.save();
         canvas.scale(sx, sy);
         paint.setAntiAlias(false);
-        paint.setColor(0x306D9CFE);
-        canvas.drawPath(road, paint);
-        paint.setColor(0x486D9CFE);
-        canvas.drawPath(corridor, paint);
+        if (!hud) {
+            paint.setColor(0x306D9CFE);
+            canvas.drawPath(road, paint);
+            paint.setColor(0x486D9CFE);
+            canvas.drawPath(corridor, paint);
+        }
         paint.setAntiAlias(true);
         canvas.clipPath(corridor);
         canvas.scale(1f / sx, 1f / sy);
@@ -470,7 +546,7 @@ final class RoadOverlayView extends View {
         float bend = bend();
         if (enhanced) {
             drawGroundChevrons(canvas, sx, sy, phase, bend);
-            canvas.restore();
+            canvas.restoreToCount(outer);
             if (!corridor.isEmpty()) postInvalidateDelayed(33);
             return;
         }
@@ -488,7 +564,7 @@ final class RoadOverlayView extends View {
             drawChevron(canvas, x, y * sy, radius);
             canvas.restore();
         }
-        canvas.restore();
+        canvas.restoreToCount(outer);
         if (!corridor.isEmpty()) postInvalidateDelayed(33);
     }
 
