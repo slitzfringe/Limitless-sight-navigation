@@ -1,10 +1,10 @@
-# 🛣️ Limitless Sight
+﻿# 🛣️ Limitless Sight
 
 **Eyes-forward AR road navigation for Bengaluru.** Instead of looking at a map or listening to voice turns, the phone camera finds the road and paints guidance (chevrons, next-turn pointer, speed, minimap) on it, the way racing games do. The phone screen stands in for a future wearable display.
 
 > ⚠️ **Safety:** stationary or on-foot bench testing only. Never use it while riding or driving.
 
-![Live app](docs/images/app-live.png)
+![Live app](docs/images/app-live.jpg)
 
 ## 👀 What it looks like
 
