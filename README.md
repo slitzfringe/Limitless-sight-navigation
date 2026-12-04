@@ -1,8 +1,6 @@
 ﻿# 🛣️ Limitless Sight
 
-**Eyes-forward AR road navigation for Bengaluru.** Instead of looking at a map or listening to voice turns, the phone camera finds the road and paints guidance (chevrons, next-turn pointer, speed, minimap) on it, the way racing games do. The phone screen stands in for a future wearable display.
-
-> ⚠️ **Safety:** stationary or on-foot bench testing only. Never use it while riding or driving.
+**Eyes-forward AR road navigation for Bengaluru.** Instead of looking at a map or listening to voice turns, the phone camera finds the road and paints guidance (chevrons, next-turn pointer, speed, minimap) on it. The phone screen stands in for a future wearable display.
 
 ![Live app](docs/images/app-live.jpg)
 
@@ -11,6 +9,12 @@
 Green chevrons on the detected road (blue tint), the next-turn pill, speed and a left-lane lean, on real Bengaluru street frames:
 
 ![Overlay on real streets](docs/images/overlay-walk.jpg)
+
+**Turn left in 14 m** (left) and **Turn right in 57 m** (right): the top pointer rotates toward the route, the minimap shows the upcoming turn, and the chevrons lean toward the turn lane.
+
+![Left and right turns](docs/images/turns.jpg)
+
+🎬 **[Watch the 5-minute test drive recording (silent, 20 MB)](docs/demo.mp4)**
 
 ## 🧠 How are roads detected?
 
