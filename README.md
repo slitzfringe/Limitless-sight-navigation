@@ -1,62 +1,73 @@
-# Limitless Sight
+# 🛣️ Limitless Sight
 
-Limitless Sight is an Android proof of concept for eyes-forward augmented-reality road navigation. A landscape phone camera acts as the future wearable display: on-device vision identifies road pixels, while a navigation provider will supply route intent so guidance can eventually be drawn on the correct carriageway.
+**Eyes-forward AR road navigation for Bengaluru.** Instead of looking at a map or listening to voice turns, the phone camera finds the road and paints guidance (chevrons, next-turn pointer, speed, minimap) on it, the way racing games do. The phone screen stands in for a future wearable display.
 
-> **Safety:** The current build is for stationary bench testing only. It is not safe or ready for use while driving or riding. Its live road overlay is experimental, and its chevrons are simulated rather than route-aware.
+> ⚠️ **Safety:** stationary or on-foot bench testing only. Never use it while riding or driving.
 
-## Current POC
+![Live app](docs/images/app-live.png)
 
-- Native Android app for Android 10+ (`app.limitlesssight.poc`)
-- Camera2 lens discovery, selection, rotation correction, and calibration checks
-- Xiaomi 14 Civi support with Camera 3 physical ultra-wide selected by default
-- Full-field 4:3 landscape preview; narrow side bars are retained to avoid cropping
-- On-device FFNet-78S-LowRes UINT8 road segmentation through LiteRT on the Hexagon NPU (QNN HTP), falling back to the Adreno GPU and then the CPU
-- Confidence-gated road overlay and simulated guidance chevrons
-- Private rolling diagnostics; no camera frames, audio, or location are recorded
+## 👀 What it looks like
 
-## Architecture
+Green chevrons on the detected road (blue tint), the next-turn pill, speed and a left-lane lean, on real Bengaluru street frames:
+
+![Overlay on real streets](docs/images/overlay-walk.jpg)
+
+## 🧠 How are roads detected?
+
+1. **Camera:** Camera2 ultra-wide lens (Camera 3, about 99° on the Xiaomi 14 Civi), upright 4:3 preview.
+2. **Model:** **FFNet-78S-LowRes** (a fast segmentation network trained on Cityscapes), quantised to W8A8 and run with LiteRT on the phone's **Hexagon NPU** (Qualcomm QNN). About 15 ms per frame, 15-29 FPS live.
+3. **Mask:** every frame is squashed to 1024×512, and the model labels each pixel; class 0 is *road*.
+4. **Clean-up:** keep only road pixels connected to the bottom of the image, smooth over a few frames to stop flicker, and hide the overlay when confidence is low.
+5. **Corridor:** draw a lane-width corridor inside the road, leaning to the **left** (India drives on the left), and place chevrons on the ground at real distances using the phone's tilt.
+6. **Route:** OpenStreetMap search and routing, GPS progress snapped to the route, compass heading learned from GPS course. The route bends the chevrons and picks the branch at forks.
+
+## 🏗️ Architecture
 
 ```text
-Camera2 selected lens
-        |
-        +--> TextureView live preview --------------------------+
-        |                                                       |
-        +--> latest-frame sampling --> LiteRT + QNN HTP NPU FFNet       |
-                                      --> road mask             |
-                                      --> connected road region |
-                                      --> confidence gate       |
-                                                              overlay
-
-Future navigation provider --> manoeuvre + route progress --> guidance planner
-Device pose/calibration ----> road-plane projection --------> perspective renderer
+Camera2 (ultra-wide) ──► preview ──► 1024x512 crop ──► FFNet-78S (NPU) ──► road mask
+                                                                              │
+GPS + compass + tilt ──► NavEngine (route, progress, next turn) ──────────────┤
+                                                                              ▼
+                                   RoadOverlayView: clean mask → corridor → ground chevrons
+                                                     + pointer, speed, minimap, HUD mode
 ```
 
-The camera/perception pipeline decides **where** road guidance may be drawn. The navigation-provider adapter will decide **what direction** to show and **when**. Keeping these responsibilities separate allows Google Navigation SDK or Mappls to be selected later without coupling routing to the vision model.
+| Piece | What it does |
+|---|---|
+| `FfnetRoadSegmenter` | Runs the model (NPU → GPU → CPU fallback) |
+| `RoadOverlayView` | Mask clean-up, smoothing, corridor, chevrons, HUD |
+| `NavEngine` / `RouteMath` | Search, routing, GPS map-matching, compass learning |
+| `ForkMath` / `ViewCalibration` | Branch choice at forks, display alignment |
+| `ClipRecorder` + replay tests | Record walks, replay them through the real model |
 
-## Build
+## 🧱 Issues we faced
 
-Requirements: Android SDK 35, JDK 17+, and Gradle 8.11.1.
+| Issue | What we did |
+|---|---|
+| Overlay flickered (7-8% of cells changed each frame) | Frame smoothing: churn median 12.6% → 4.2% on a recorded walk |
+| Flat arrows looked fake | Ground-plane chevrons that shrink with distance |
+| GPS jumped to parallel roads | Direction-aware map-matching |
+| Road missed on patched, muddy, dark roads and shadows | Measured: mean IoU **0.826** on 69 hand-labelled frames. Fine-tuning prepared (see below) |
+| Camera hidden behind a helmet | Camera must be mounted outside the helmet; only the display goes in the glasses |
+
+![Where the model fails](docs/images/failure-cases.jpg)
+
+## 🚧 Current issues
+
+- **Model is Cityscapes-trained**, not Indian roads. It leaves out dirt, potholes, puddles and shadows (blue = detected road above).
+- **IDD fine-tune not run yet.** A Colab notebook and a local-GPU script are in `tools/training`. IDD is non-commercial, so any model trained on it is research-only.
+- **Not yet checked outdoors:** chevron tilt direction, left-lane lean before a real turn, route progress, learned compass, fork choice (tested on synthetic data only).
+- **Public OpenStreetMap servers** are used for search and routing (light testing only). URLs are build settings.
+- **No traffic-light colour, pedestrian or pothole warnings yet.**
+- **HUD mode and calibration** are built, but untested on real see-through glasses.
+
+## 🔨 Build
+
+Android SDK 35, JDK 17+, Gradle 8.11.1.
 
 ```powershell
-gradle :app:assembleDebug :app:lintDebug
+gradle :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-On the current Xiaomi test setup, ADB uses the isolated server on port `5038`:
-
-```powershell
-$env:ANDROID_ADB_SERVER_PORT = "5038"
-adb devices
-```
-
-See [Specs/001-ar-road-navigation-poc/quickstart.md](Specs/001-ar-road-navigation-poc/quickstart.md) for bench validation and diagnostics collection.
-
-## Verified status and limitations
-
-- Camera 3 physical ultra-wide is approximately 99° horizontal FOV.
-- FFNet-78S-LowRes takes about 15 ms per inference on the Xiaomi's Hexagon NPU (QNN HTP), and the live loop runs at roughly 15–29 FPS. The CPU path takes about 1 s (1 FPS) and the Adreno GPU about 130–180 ms.
-- The current model is trained on Cityscapes and is not sufficiently accurate for Bengaluru roads.
-- Destination search, GPS route progress, rerouting, road-plane calibration, and route-aware chevrons are not implemented.
-- Google Navigation SDK and Mappls both require credentials and commercial/terms review; no provider key is committed.
-
-The detailed requirements and target architecture are in [Specs/001-ar-road-navigation-poc/](Specs/001-ar-road-navigation-poc/).
+Details: [Specs/001-ar-road-navigation-poc/](Specs/001-ar-road-navigation-poc/), [SECURITY.md](SECURITY.md), progress notes in `agent/progress/`.
