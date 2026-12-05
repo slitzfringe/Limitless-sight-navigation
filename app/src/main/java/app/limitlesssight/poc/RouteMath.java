@@ -116,6 +116,70 @@ final class RouteMath {
         return new Projection(best, bestMeters, bestAlong);
     }
 
+    /** Point at a distance along the polyline (clamped to its ends) as {lat, lon}. */
+    static double[] pointAt(double[] lat, double[] lon, double[] cumulative, double dist) {
+        int last = lat.length - 1;
+        if (dist <= 0) return new double[]{lat[0], lon[0]};
+        if (dist >= cumulative[last]) return new double[]{lat[last], lon[last]};
+        int i = 0;
+        while (i < last - 1 && cumulative[i + 1] < dist) i++;
+        double span = cumulative[i + 1] - cumulative[i];
+        double t = span <= 0 ? 0 : (dist - cumulative[i]) / span;
+        return new double[]{lat[i] + t * (lat[i + 1] - lat[i]), lon[i] + t * (lon[i + 1] - lon[i])};
+    }
+
+    /** The part of the route between two distances along it, as {lats, lons}; always at least two points. */
+    static double[][] slice(double[] lat, double[] lon, double[] cumulative, double fromAlong, double toAlong) {
+        double total = cumulative[cumulative.length - 1];
+        double from = Math.max(0, Math.min(fromAlong, total)), to = Math.max(from, Math.min(toAlong, total));
+        java.util.ArrayList<double[]> points = new java.util.ArrayList<>();
+        points.add(pointAt(lat, lon, cumulative, from));
+        for (int i = 0; i < lat.length; i++) {
+            if (cumulative[i] > from && cumulative[i] < to) points.add(new double[]{lat[i], lon[i]});
+        }
+        points.add(pointAt(lat, lon, cumulative, to));
+        double[][] out = new double[2][points.size()];
+        for (int i = 0; i < points.size(); i++) {
+            out[0][i] = points.get(i)[0];
+            out[1][i] = points.get(i)[1];
+        }
+        return out;
+    }
+
+    /** Adds points so no two neighbours are further apart than maxStep metres; long segments cannot vanish from a small map. */
+    static double[][] resample(double[] lat, double[] lon, double maxStep) {
+        java.util.ArrayList<double[]> points = new java.util.ArrayList<>();
+        for (int i = 0; i < lat.length; i++) {
+            if (i > 0) {
+                int pieces = (int) Math.ceil(distance(lat[i - 1], lon[i - 1], lat[i], lon[i]) / maxStep);
+                for (int k = 1; k < pieces; k++) {
+                    double t = k / (double) pieces;
+                    points.add(new double[]{lat[i - 1] + t * (lat[i] - lat[i - 1]), lon[i - 1] + t * (lon[i] - lon[i - 1])});
+                }
+            }
+            points.add(new double[]{lat[i], lon[i]});
+        }
+        double[][] out = new double[2][points.size()];
+        for (int i = 0; i < points.size(); i++) {
+            out[0][i] = points.get(i)[0];
+            out[1][i] = points.get(i)[1];
+        }
+        return out;
+    }
+
+    /**
+     * One fix is evidence of being off the route when it is further away than GPS noise explains, or when the user
+     * is moving fast enough for the course to be reliable, is clearly heading away from the route direction and is
+     * already more than the GPS error from it.
+     */
+    static boolean offRouteEvidence(double meters, double accuracyM, float speedMps, float courseDiffDeg) {
+        double noise = Math.max(8, Math.min(accuracyM, 40));
+        if (meters > Math.max(OFF_ROUTE_MIN_M, 1.3 * noise)) return true;
+        return speedMps >= 2.5f && Math.abs(courseDiffDeg) > 70 && meters > noise;
+    }
+
+    static final double OFF_ROUTE_MIN_M = 18;
+
     /** Limits how far progress along the route may advance between two fixes; a bad fix cannot teleport the user. */
     static double limitAdvance(double previousAlong, double newAlong, double seconds, float speedMps) {
         double allowed = Math.max(speedMps, MIN_ALLOWED_SPEED_MPS) * Math.max(seconds, 0.5) * 2 + ADVANCE_SLACK_M;

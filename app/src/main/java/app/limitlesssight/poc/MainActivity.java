@@ -645,9 +645,10 @@ public final class MainActivity extends Activity implements SensorEventListener,
         // Gravity z is positive when the screen faces the sky, so the rear camera then looks down.
         roadOverlay.setPitch(-pitch);
         float rel = nav.relativeBearing();
+        roadOverlay.setNearbyRoads(nav.active() ? nav.nearbyRoads(60) : new float[0]);
         roadOverlay.setGuidance(nav.active() && !nav.arrived(), rel, nav.heading(), nav.nextTurn(),
                 nav.distanceToNextManeuver(), nav.instruction(), nav.speedKmh(),
-                nav.active() && nav.offRouteMeters() > 35, nav.minimap(60));
+                nav.offRouteNow(), nav.minimap(60));
     }
 
     private void toggleRecording() {

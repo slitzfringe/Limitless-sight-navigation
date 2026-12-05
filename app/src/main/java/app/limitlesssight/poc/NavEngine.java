@@ -30,15 +30,29 @@ final class NavEngine {
 
     static final String[] MODES = {"Walk", "Bike", "Drive"};
     private static final String[] ENDPOINTS = {"routed-foot", "routed-bike", "routed-car"};
-    private static final double LOOKAHEAD_M = 15, OFF_ROUTE_M = 35;
+    private static final double LOOKAHEAD_M = 15, OFF_ROUTE_M = 25;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final String SEARCH_URL = BuildConfig.SEARCH_URL;
     private static final String ROUTE_URL = BuildConfig.ROUTE_URL;
+    private static final String ROADS_URL = BuildConfig.ROADS_URL;
+    // Second public server tried when the first is busy or answers with a web page instead of data.
+    private static final String ROADS_FALLBACK_URL = "https://overpass.openstreetmap.fr/api/interpreter?data=";
     private static final String[] ALLOWED_HOSTS = {
-            android.net.Uri.parse(SEARCH_URL).getHost(), android.net.Uri.parse(ROUTE_URL).getHost()};
+            android.net.Uri.parse(SEARCH_URL).getHost(), android.net.Uri.parse(ROUTE_URL).getHost(),
+            android.net.Uri.parse(ROADS_URL).getHost(), android.net.Uri.parse(ROADS_FALLBACK_URL).getHost()};
+    private static final long REROUTE_COOLDOWN_MS = 4000;
+    private static final int OFF_ROUTE_FIXES = 2;
+    private static final int ROUTE_READ_MS = 12_000, ROADS_READ_MS = 45_000;
+    private static final double ROADS_RADIUS_M = 300, ROADS_REFRESH_M = 110;
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    // Nearby-road lookups can be slow, so they must never queue in front of a reroute.
+    private final ExecutorService roadsIo = Executors.newSingleThreadExecutor();
+    private volatile double[][][] roads = new double[0][][];
+    private volatile double roadsLat = Double.NaN, roadsLon = Double.NaN;
+    private volatile boolean roadsLoading;
+    private long lastRoadsMs;
     private final Listener listener;
     private final LocationListener locations = new LocationListener() {
         @Override public void onLocationChanged(Location fix) {
@@ -57,6 +71,7 @@ final class NavEngine {
     private int mode;
     private int nearest;
     private double along, offRoute;
+    private int offFixes;
     private boolean routing, active, arrived;
     private long lastRerouteMs;
     private float heading = Float.NaN, rawHeading = Float.NaN, compassOffset;
@@ -107,6 +122,7 @@ final class NavEngine {
     void close() {
         stopLocation();
         io.shutdown();
+        roadsIo.shutdown();
     }
 
     /** Raw compass heading of the camera axis; the learned GPS-course correction is applied on read. */
@@ -238,6 +254,7 @@ final class NavEngine {
                 nearest = 0;
                 lastFixTime = 0;
                 along = 0;
+                offFixes = 0;
                 active = true;
                 arrived = false;
                 routing = false;
@@ -293,13 +310,24 @@ final class NavEngine {
             return;
         }
         long now = System.currentTimeMillis();
-        if (offRoute > OFF_ROUTE_M && !routing && now - lastRerouteMs > 10_000) {
+        double accuracy = location.hasAccuracy() ? location.getAccuracy() : 20;
+        float courseDiff = Float.isNaN(course) ? 0f
+                : RouteMath.relativeBearing(RouteMath.bearing(lat[fix.segment], lon[fix.segment], lat[fix.segment + 1],
+                        lon[fix.segment + 1]), course);
+        offFixes = RouteMath.offRouteEvidence(fix.meters, accuracy, speed, courseDiff) ? offFixes + 1 : 0;
+        if (offFixes >= OFF_ROUTE_FIXES && !routing && now - lastRerouteMs > REROUTE_COOLDOWN_MS) {
             routing = true;
             lastRerouteMs = now;
             listener.message("Off route. Finding a new route...");
             double fromLat = location.getLatitude(), fromLon = location.getLongitude();
             io.execute(() -> fetchRoute(fromLat, fromLon));
         }
+        refreshRoadsIfNeeded();
+    }
+
+    /** True once enough consecutive fixes say the user has left the route. */
+    boolean offRouteNow() {
+        return active && offFixes >= OFF_ROUTE_FIXES;
     }
 
     double remainingMeters() {
@@ -362,21 +390,104 @@ final class NavEngine {
         return remainingMeters();
     }
 
-    /** Route points as east/north meters relative to the user, for the minimap. */
+    /** Route ahead as east/north meters relative to the user, for the minimap (resampled so long segments still show). */
     float[] minimap(double radiusMeters) {
-        if (!active || location == null) return new float[0];
-        List<Float> points = new ArrayList<>();
+        if (!active || location == null || lat.length < 2) return new float[0];
+        double[][] part = RouteMath.slice(lat, lon, cumulative, along - 20, along + radiusMeters * 1.7);
+        double[][] dense = RouteMath.resample(part[0], part[1], 8);
+        return toEastNorth(dense[0], dense[1]);
+    }
+
+    private float[] toEastNorth(double[] pLat, double[] pLon) {
         double cosLat = Math.cos(Math.toRadians(location.getLatitude()));
-        for (int i = Math.max(0, nearest); i < lat.length; i++) {
-            double east = (lon[i] - location.getLongitude()) * cosLat * 111_320;
-            double north = (lat[i] - location.getLatitude()) * 111_320;
-            points.add((float) east);
-            points.add((float) north);
-            if (Math.hypot(east, north) > radiusMeters * 1.6) break;
+        float[] out = new float[pLat.length * 2];
+        for (int i = 0; i < pLat.length; i++) {
+            out[2 * i] = (float) ((pLon[i] - location.getLongitude()) * cosLat * 111_320);
+            out[2 * i + 1] = (float) ((pLat[i] - location.getLatitude()) * 111_320);
         }
-        float[] out = new float[points.size()];
-        for (int i = 0; i < out.length; i++) out[i] = points.get(i);
         return out;
+    }
+
+    /**
+     * Other roads around the user as east/north meters, polylines separated by a NaN pair. Only points inside the
+     * minimap are kept, so the drawing work stays small.
+     */
+    float[] nearbyRoads(double radiusMeters) {
+        double[][][] snapshot = roads;
+        if (location == null || snapshot.length == 0) return new float[0];
+        double limit = radiusMeters * 1.5;
+        List<Float> out = new ArrayList<>();
+        for (double[][] way : snapshot) {
+            float[] pts = toEastNorth(way[0], way[1]);
+            boolean open = false;
+            for (int i = 0; i + 1 < pts.length; i += 2) {
+                if (Math.hypot(pts[i], pts[i + 1]) <= limit) {
+                    out.add(pts[i]);
+                    out.add(pts[i + 1]);
+                    open = true;
+                } else if (open) {
+                    out.add(Float.NaN);
+                    out.add(Float.NaN);
+                    open = false;
+                }
+            }
+            if (open) {
+                out.add(Float.NaN);
+                out.add(Float.NaN);
+            }
+        }
+        float[] result = new float[out.size()];
+        for (int i = 0; i < result.length; i++) result[i] = out.get(i);
+        return result;
+    }
+
+    private void refreshRoadsIfNeeded() {
+        if (location == null || roadsLoading) return;
+        long now = System.currentTimeMillis();
+        double lat0 = location.getLatitude(), lon0 = location.getLongitude();
+        boolean moved = Double.isNaN(roadsLat) || RouteMath.distance(roadsLat, roadsLon, lat0, lon0) > ROADS_REFRESH_M;
+        if (!moved || now - lastRoadsMs < 6000) return;
+        roadsLoading = true;
+        lastRoadsMs = now;
+        roadsIo.execute(() -> {
+            try {
+                String query = String.format(Locale.US,
+                        "[out:json][timeout:25];way(around:%.0f,%.6f,%.6f)[highway]"
+                                + "[highway!~\"^(footway|path|steps|cycleway|pedestrian|corridor|track|bridleway)$\"];out geom 300;",
+                        ROADS_RADIUS_M, lat0, lon0);
+                String encoded = URLEncoder.encode(query, "UTF-8");
+                JSONArray elements = null;
+                for (String base : new String[]{ROADS_URL, ROADS_FALLBACK_URL}) {
+                    try {
+                        elements = new JSONObject(get(base + encoded, ROADS_READ_MS)).getJSONArray("elements");
+                        break;
+                    } catch (Exception busy) {
+                        // Try the next server.
+                    }
+                }
+                if (elements == null) return;
+                List<double[][]> ways = new ArrayList<>();
+                for (int i = 0; i < elements.length() && ways.size() < 250; i++) {
+                    JSONArray geometry = elements.getJSONObject(i).optJSONArray("geometry");
+                    if (geometry == null || geometry.length() < 2 || geometry.length() > 2000) continue;
+                    double[] wLat = new double[geometry.length()], wLon = new double[geometry.length()];
+                    boolean valid = true;
+                    for (int k = 0; k < wLat.length && valid; k++) {
+                        wLat[k] = geometry.getJSONObject(k).getDouble("lat");
+                        wLon[k] = geometry.getJSONObject(k).getDouble("lon");
+                        valid = RouteMath.validCoordinate(wLat[k], wLon[k]);
+                    }
+                    if (valid) ways.add(RouteMath.resample(wLat, wLon, 12));
+                }
+                roads = ways.toArray(new double[0][][]);
+                roadsLat = lat0;
+                roadsLon = lon0;
+            } catch (Exception ignored) {
+                // The minimap simply keeps its previous roads; the route line is unaffected.
+            } finally {
+                roadsLoading = false;
+            }
+        });
     }
 
     private static String maneuverText(Step step) {
@@ -398,10 +509,14 @@ final class NavEngine {
     }
 
     private static String get(String address) throws Exception {
+        return get(address, ROUTE_READ_MS);
+    }
+
+    private static String get(String address, int readTimeoutMs) throws Exception {
         if (!RouteMath.isAllowedUrl(address, ALLOWED_HOSTS)) throw new SecurityException("host not allowed");
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setConnectTimeout(8000);
-        connection.setReadTimeout(12000);
+        connection.setReadTimeout(readTimeoutMs);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("User-Agent", "LimitlessSightPOC/0.1 (bench test)");
         try {

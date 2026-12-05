@@ -33,7 +33,7 @@ final class RoadOverlayView extends View {
     private float relDeg = Float.NaN, headingDeg = Float.NaN, speed, turnMeters;
     private int turnKind;
     private String instruction = "";
-    private float[] mini = new float[0];
+    private float[] mini = new float[0], nearby = new float[0];
     private final Path arrow = new Path();
     // Enhanced mode: temporal smoothing, left-lane lean with route intent and ground-plane chevrons.
     private static final float VFOV_DEG = 75f, CAMERA_HEIGHT_M = 1.4f;
@@ -207,6 +207,32 @@ final class RoadOverlayView extends View {
         return navActive && !Float.isNaN(relDeg) ? Math.max(-1f, Math.min(1f, relDeg / 50f)) : 0f;
     }
 
+    /** Other roads for the minimap as east/north metre pairs; a NaN pair ends a polyline. */
+    void setNearbyRoads(float[] points) {
+        nearby = points;
+    }
+
+    /** Distance in metres ahead of the camera at which a grid row meets flat ground; large near the horizon. */
+    private float distanceAtRow(int row) {
+        float yHorizon = H * (.5f + pitchDeg / VFOV_DEG);
+        float angle = (row + .5f - yHorizon) / H * VFOV_DEG;
+        return angle < .5f ? 999f : Math.min(999f, CAMERA_HEIGHT_M / (float) Math.tan(Math.toRadians(angle)));
+    }
+
+    /**
+     * Where the corridor sits in a row. Approaching a left or right turn, rows beyond the turn point slide to that
+     * side of the road, so at a T junction or crossroad only the road being turned into receives guidance.
+     */
+    private float laneFractionAt(int row) {
+        float base = laneFraction();
+        if (!navActive || (turnKind != -1 && turnKind != 1) || turnMeters > TURN_PREVIEW_M) return base;
+        float t = Math.max(0f, Math.min(1f, (distanceAtRow(row) - (turnMeters - 2f)) / 8f));
+        float target = turnKind == 1 ? .84f : .16f;
+        return base + (target - base) * t;
+    }
+
+    private static final float TURN_PREVIEW_M = 45f, TURN_GUIDE_BEYOND_M = 12f;
+
     private final RectF box = new RectF();
 
     /** Astryx-style capsule chip; returns its width. Align: 0 left of x, 1 centered on x, 2 right of x. */
@@ -289,6 +315,26 @@ final class RoadOverlayView extends View {
             Path clip = new Path();
             clip.addCircle(mx, my, mr, Path.Direction.CW);
             canvas.clipPath(clip);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.5f, 1.6f * d));
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(0x66B8C4D6);
+            Path others = new Path();
+            boolean pen = false;
+            for (int i = 0; i + 1 < nearby.length; i += 2) {
+                if (Float.isNaN(nearby[i])) {
+                    pen = false;
+                    continue;
+                }
+                double e = nearby[i], n = nearby[i + 1];
+                float x = (float) (e * Math.cos(theta) - n * Math.sin(theta));
+                float y = (float) (e * Math.sin(theta) + n * Math.cos(theta));
+                if (pen) others.lineTo(mx + x * scale, my - y * scale);
+                else others.moveTo(mx + x * scale, my - y * scale);
+                pen = true;
+            }
+            canvas.drawPath(others, paint);
             Path line = new Path();
             for (int i = 0; i + 1 < mini.length; i += 2) {
                 // Heading-up: rotate east/north by the camera heading so ahead is up.
@@ -434,7 +480,7 @@ final class RoadOverlayView extends View {
         road.rewind();
         corridor.rewind();
         boolean continuous = true, started = false;
-        int badRows = 0;
+        int badRows = 0, nearRows = 0, nearHalf = 0;
         for (int y = H - 1; y >= H / 3; y--) {
             int runs = 0, lastEnd = -100;
             for (int x = left[y]; x <= right[y];) {
@@ -462,6 +508,12 @@ final class RoadOverlayView extends View {
                 started = true;
             }
             if (!continuous) continue;
+            if (enhanced && navActive && (turnKind == -1 || turnKind == 1) && turnMeters <= TURN_PREVIEW_M
+                    && distanceAtRow(y) > turnMeters + TURN_GUIDE_BEYOND_M) {
+                // Guidance ends shortly after the turn point; the straight road beyond a junction gets none.
+                continuous = false;
+                continue;
+            }
             int lo = left[y], hi = right[y];
             boolean fork = false;
             if (runs > 1 && enhanced && navActive && !Float.isNaN(relDeg)) {
@@ -481,7 +533,7 @@ final class RoadOverlayView extends View {
             badRows = 0;
             float center;
             if (enhanced) {
-                center = lo + laneFraction() * (hi - lo);
+                center = lo + laneFractionAt(y) * (hi - lo);
                 if (smoothValid[y]) center = smoothCenter[y] + .35f * (center - smoothCenter[y]);
                 smoothCenter[y] = center;
                 smoothValid[y] = true;
@@ -491,6 +543,15 @@ final class RoadOverlayView extends View {
                 center = Math.max(lo, Math.min(hi, detectedCenter * .75f + (W - 1) * .5f * .25f));
             }
             int halfWidth = Math.max(3, Math.round((hi - lo + 1) * .28f));
+            if (enhanced) {
+                // Far rows never get wider than the nearest rows: a junction opening must not widen the guidance.
+                if (nearRows < 6) {
+                    nearHalf = Math.max(nearHalf, halfWidth);
+                    nearRows++;
+                } else {
+                    halfWidth = Math.min(halfWidth, nearHalf);
+                }
+            }
             corridorLeft[y] = Math.max(lo, Math.round(center) - halfWidth);
             corridorRight[y] = Math.min(hi, Math.round(center) + halfWidth);
             corridor.addRect(corridorLeft[y], y, corridorRight[y] + 1, y + 1, Path.Direction.CW);

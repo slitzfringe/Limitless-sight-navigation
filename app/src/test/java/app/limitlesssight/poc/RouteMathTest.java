@@ -20,6 +20,34 @@ public class RouteMathTest {
         assertEquals(30f + 0.2f * -5f, next, 0.01f);
     }
 
+    @Test public void longSegmentsAreSlicedAndResampledSoTheMinimapKeepsPoints() {
+        // One 1.1 km straight segment: the old vertex-only minimap had a single point near the user
+        double[] lat = {12.0, 12.01}, lon = {77.0, 77.0};
+        double[] cum = RouteMath.cumulative(lat, lon);
+        double[][] ahead = RouteMath.slice(lat, lon, cum, 500, 620);
+        double[][] dense = RouteMath.resample(ahead[0], ahead[1], 10);
+        assertTrue("points=" + dense[0].length, dense[0].length >= 12);
+        assertEquals(RouteMath.distance(dense[0][0], dense[1][0], dense[0][dense[0].length - 1], dense[1][dense[0].length - 1]), 120, 1.5);
+        for (int i = 1; i < dense[0].length; i++) {
+            assertTrue(RouteMath.distance(dense[0][i - 1], dense[1][i - 1], dense[0][i], dense[1][i]) <= 10.5);
+        }
+        double[] end = RouteMath.pointAt(lat, lon, cum, 99_999);
+        assertEquals(12.01, end[0], 1e-9);
+    }
+
+    @Test public void offRouteIsDetectedQuicklyForVehiclesButNotFromGpsNoise() {
+        // Noisy fix 17 m away with 15 m accuracy while on course: not off route
+        assertFalse(RouteMath.offRouteEvidence(17, 15, 8f, 10f));
+        // Good fix 20 m away: off route
+        assertTrue(RouteMath.offRouteEvidence(20, 5, 8f, 10f));
+        // Driving away from the route direction after a missed turn, only 12 m away with good GPS
+        assertTrue(RouteMath.offRouteEvidence(12, 5, 8f, 110f));
+        // Same heading change at walking pace is ignored (course is unreliable when slow)
+        assertFalse(RouteMath.offRouteEvidence(12, 5, 1f, 110f));
+        // Poor accuracy never causes a reroute on a small distance
+        assertFalse(RouteMath.offRouteEvidence(25, 40, 8f, 120f));
+    }
+
     @Test public void distanceMatchesKnownDegreeLength() {
         // One degree of latitude is about 111.2 km.
         assertEquals(111_195, RouteMath.distance(12, 77, 13, 77), 100);

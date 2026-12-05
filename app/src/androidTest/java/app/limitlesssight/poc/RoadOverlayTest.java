@@ -133,6 +133,53 @@ public class RoadOverlayTest {
         assertTrue("Chevrons must still be drawn in HUD mode", painted > 0);
     }
 
+    @Test public void tJunctionGuidanceGoesOnlyToTheRoadBeingTurnedInto() {
+        RoadOverlayView right = tJunction(1, 20.0), left = tJunction(-1, 20.0), straight = tJunction(0, 200.0);
+        int[] r = right.corridorSpan(48), l = left.corridorSpan(48), s = straight.corridorSpan(48);
+        assertNotNull(r);
+        assertNotNull(l);
+        assertTrue("Right turn should use the right arm: " + r[0] + ".." + r[1], (r[0] + r[1]) / 2 > 105);
+        assertTrue("Left turn should use the left arm: " + l[0] + ".." + l[1], (l[0] + l[1]) / 2 < 55);
+        // The arm guidance is no wider than the guidance on the stem (stem is 41 cells wide)
+        assertTrue("Corridor widened at the junction: " + r[0] + ".." + r[1], r[1] - r[0] <= 26);
+        // Not turning: no sideways pull
+        assertTrue(s == null || (s[0] + s[1]) / 2 < 90);
+        // Nothing is drawn on the road straight ahead, beyond the junction
+        assertNull(right.corridorSpan(46));
+    }
+
+    private static RoadOverlayView tJunction(int turn, double meters) {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.setEnhanced(true);
+        view.layout(0, 0, W * SCALE, H * SCALE);
+        byte[] mask = new byte[W * H];
+        for (int y = 44; y < H; y++) {
+            if (y >= 53) Arrays.fill(mask, y * W + 60, y * W + 101, (byte) 1);
+            else Arrays.fill(mask, y * W + 10, y * W + 151, (byte) 1);
+        }
+        view.setGuidance(true, turn * 30f, 0f, turn, meters, "Turn", 6f, false, new float[0]);
+        for (int i = 0; i < 14; i++) view.updateModel(mask, W, H);
+        return view;
+    }
+
+    @Test public void minimapShowsOtherRoadsBesideTheRoute() {
+        RoadOverlayView view = new RoadOverlayView(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        view.layout(0, 0, 1000, 600);
+        float[] route = {0, -20, 0, 0, 0, 60, 0, 100};
+        view.setGuidance(true, 0f, 0f, 1, 30.0, "Turn right", 5f, false, route);
+        Bitmap without = Bitmap.createBitmap(1000, 600, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(without));
+        // A crossing road 30 m ahead, running east to west
+        view.setNearbyRoads(new float[]{-50, 30, 0, 30, 50, 30, Float.NaN, Float.NaN, -50, -30, 50, -30});
+        Bitmap with = Bitmap.createBitmap(1000, 600, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(with));
+        int changed = 0;
+        for (int y = 0; y < 600; y++) for (int x = 0; x < 1000; x++) if (with.getPixel(x, y) != without.getPixel(x, y)) changed++;
+        assertTrue("Other roads should be drawn on the minimap, changed=" + changed, changed > 150);
+    }
+
     @Test public void smoothingIgnoresOneFrameFlickerButFollowsRealChange() {
         RoadOverlayView view = new RoadOverlayView(
                 InstrumentationRegistry.getInstrumentation().getTargetContext());
