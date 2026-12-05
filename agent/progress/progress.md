@@ -30,6 +30,7 @@ Last updated: 2026-11-29
 | 2026-11-30 | Labelled baseline (mean IoU 0.826), IDD fine-tuning notebook and a local-GPU script (`tools/training`), then overlay smoothing, ground-plane chevrons, left-lane lean and directed map-matching. See `009-idd-notebook` and `010-overlay-smoothing-lane`. |
 | 2026-11-30 | Compass offset learned from GPS course; search/route URLs are build settings. See `011-compass-and-endpoints`. |
 | 2026-11-30 | HUD tab (black-background mode, calibration sliders, automatic vanishing-point alignment), route-directed fork branch choice, and `MainActivity` split (`LensCheck`, `LensResult`, `LensOptions`, `LiveStats`, `HudController`). See `012-hud-calibration-forks`. |
+| 2026-12-05 | From the bike test: T-junction guidance only on the road being turned into, minimap no longer vanishes and shows nearby roads, faster rerouting (about 2.5 to 3.5 s expected). See `013-junction-minimap-reroute`. |
 
 ## Pending
 
